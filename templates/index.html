@@ -1,0 +1,219 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Generate a fresh, balanced 5–6 player Seafarers and Cities & Knights board for your table.">
+  <meta name="theme-color" content="#113640">
+  <title>Catan Board Builder</title>
+  <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='compass.svg') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}">
+  <script type="module" src="{{ url_for('static', filename='app.js') }}"></script>
+</head>
+<body data-board-api="{{ board_api }}" data-version="{{ version }}" data-default-gold="{{ default_gold }}">
+  <header class="masthead">
+    <div class="masthead-inner">
+      <a class="brand" href="{{ url_for('index') }}">
+        <img src="{{ url_for('static', filename='compass.svg') }}" width="34" height="34" alt="">
+        <span>Catan Board Builder</span>
+      </a>
+      <button id="my-boards" class="library-launch" type="button" aria-haspopup="dialog">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4h12v16l-6-4-6 4z"/></svg>
+        My boards
+      </button>
+    </div>
+  </header>
+  <main class="page">
+    <section class="intro" aria-labelledby="page-title">
+      <div>
+        <p class="kicker"><span></span> Your custom 5–6 player scenario</p>
+        <h1 id="page-title">Seafarers <span class="title-plus">+</span> Cities &amp; Knights</h1>
+        <p class="intro-copy">A new archipelago for every game, with fairer starts on the central island.</p>
+      </div>
+      <div class="new-controls">
+        <fieldset class="player-control">
+          <legend>Players</legend>
+          <div class="segmented">
+            <input id="players-five" type="radio" name="players" value="5">
+            <label for="players-five">5</label>
+            <input id="players-six" type="radio" name="players" value="6" checked>
+            <label for="players-six">6</label>
+          </div>
+        </fieldset>
+        <div class="gold-control">
+          <label for="gold-count">Gold tiles <output id="gold-value" for="gold-count" aria-hidden="true">{{ default_gold }}</output></label>
+          <div class="gold-range">
+            <input id="gold-count" name="gold" type="range" min="{{ gold_counts[0] }}" max="{{ gold_counts[-1] }}" step="1" value="{{ default_gold }}">
+            <div class="gold-scale" aria-hidden="true">{% for gold in gold_counts %}<span>{{ gold }}</span>{% endfor %}</div>
+          </div>
+        </div>
+        <button id="new-board" type="button" class="button primary">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3"/><path stroke-width="3" d="M8 8h.01M16 8h.01M12 12h.01M8 16h.01M16 16h.01"/></svg>
+          <span id="new-label">New board</span>
+        </button>
+      </div>
+    </section>
+
+    <noscript><p class="notice error">This setup guide needs JavaScript to draw and generate boards.</p></noscript>
+    <p id="board-status" class="sr-only" role="status"></p>
+    <p id="board-error" class="notice error" role="alert" hidden></p>
+    <div class="workspace">
+      <section class="map-card card" aria-labelledby="map-title">
+        <div class="map-tools">
+          <div class="panel-title">
+            <h2 id="map-title">Board map</h2>
+            <p id="map-meta">70 hexes <span aria-hidden="true">·</span> 6 islands</p>
+          </div>
+          <div class="map-actions">
+            <button id="previous" class="button quiet" type="button" aria-label="Previous board" disabled>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 7v5l3 2"/></svg>
+              <span>Previous</span>
+            </button>
+            <button id="save" class="button quiet" type="button" aria-pressed="false" disabled>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4h12v16l-6-4-6 4z"/></svg>
+              <span id="save-label">Save</span>
+            </button>
+            <button id="share" class="button quiet" type="button" disabled>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m10 13 4-4m-6 6H7a4 4 0 0 1 0-8h4m2 10h4a4 4 0 0 0 0-8h-1" transform="rotate(-40 12 12)"/></svg>
+              <span>Share</span>
+            </button>
+            <button id="print" class="button quiet" type="button" disabled>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 8V3h10v5M7 17H4V9h16v8h-3M7 14h10v7H7zm10-3h.01"/></svg>
+              <span>Print</span>
+            </button>
+          </div>
+        </div>
+        <p id="legacy-board" class="legacy-note" hidden>This is an original shared board. Its layout is unchanged. New draws use the current gold and harbor rules.</p>
+        <div class="layer-tools">
+          <div class="segments layer-buttons" role="group" aria-label="Map layers">
+            <button class="layer" data-layer="all" type="button" aria-pressed="true">Full board</button>
+            <button class="layer" data-layer="terrain" type="button" aria-pressed="false">Terrain</button>
+            <button class="layer" data-layer="numbers" type="button" aria-pressed="false">Numbers</button>
+          </div>
+          <label class="coordinate-toggle"><input id="coordinates" type="checkbox"> Show coordinates</label>
+        </div>
+        <div class="chart-shell">
+          <div id="chart" class="chart" data-layer="all" data-zoom="1" aria-busy="true">
+            <div id="map-canvas" class="map-canvas">
+              <p id="map-placeholder" class="map-placeholder">Charting a new board…</p>
+              <svg id="board-map" class="board-svg" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="map-svg-title map-svg-desc" hidden></svg>
+            </div>
+          </div>
+          <div class="zoom" role="group" aria-label="Map zoom">
+            <button id="zoom-out" type="button" aria-label="Zoom out" title="Zoom out" disabled>−</button>
+            <button id="zoom-reset" type="button" aria-label="Fit board to screen" title="Fit board to screen" disabled>Fit</button>
+            <button id="zoom-in" type="button" aria-label="Zoom in" title="Zoom in" disabled>+</button>
+          </div>
+        </div>
+        <div class="map-key">
+          <div class="key-items" aria-label="Tile terrain legend">
+            <span><i class="swatch wood"></i>Lumber</span>
+            <span><i class="swatch brick"></i>Brick</span>
+            <span><i class="swatch sheep"></i>Wool</span>
+            <span><i class="swatch grain"></i>Grain</span>
+            <span><i class="swatch ore"></i>Ore</span>
+            <span><i class="swatch gold"></i>Gold</span>
+            <span><i class="swatch sea"></i>Sea</span>
+          </div>
+          <div class="map-captions">
+            <p class="central-key"><i></i> Central starting island</p>
+            <p id="tile-info" class="tile-info" aria-live="polite">Tap a hex or harbor to inspect it.</p>
+          </div>
+        </div>
+      </section>
+
+      <aside class="sidebar" aria-label="Balance and house rules">
+        <section class="card scores" aria-labelledby="scores-title">
+          <div class="panel-title">
+            <h2 id="scores-title">Board balance</h2>
+            <p>Opening strength comes first.</p>
+          </div>
+          <div class="score-summary">
+            <div class="score-label"><i class="opening-dot"></i> Opening balance</div>
+            <p class="score-number"><span id="opening-pct">—</span><span id="opening-percent-suffix" hidden>%</span></p>
+            <p id="opening-caption">Chance a roll produces something for a lower-end starting pair.</p>
+            <div class="resource-coverage"><span id="opening-resources">—</span> basic resources at the lower end</div>
+          </div>
+          <div class="world-summary">
+            <div class="score-label"><i class="world-dot"></i> Whole-board production</div>
+            <ul class="production-list" aria-label="Dice pips by resource">
+              {% for resource, name in [("wood","Lumber"),("brick","Brick"),("sheep","Wool"),("grain","Grain"),("ore","Ore")] %}
+              <li><span>{{ name }}</span><span class="bar-track"><meter id="pips-{{ resource }}" class="{{ resource }}" min="0" max="35" value="0" aria-label="{{ name }} dice pips"></meter></span><span id="total-{{ resource }}" class="pip-value">—</span></li>
+              {% endfor %}
+            </ul>
+            <p id="production-caption" class="muted">Total dice pips across all islands. Gold is separate.</p>
+          </div>
+          <details class="scoring-details">
+            <summary>How balance is measured</summary>
+            <p>We try {{ draft_samples }} opening drafts on the central island, honoring spacing and reverse-order city picks. The opening figures show the 20th percentile of modeled starts. Matching number tokens only count once when we estimate the chance a roll produces something. These are estimates of dice odds, not guarantees about any game.</p>
+          </details>
+        </section>
+
+        <section class="card rules-card" aria-labelledby="rules-title">
+          <div class="panel-title"><h2 id="rules-title">At your table</h2><p>House rules for this scenario</p></div>
+          <ul class="rules">
+            {% for title, description in rules %}
+            <li><span class="rule-mark" aria-hidden="true">{{ ["⌂", "◇", "✦"][loop.index0] }}</span><div><h3>{{ title }}</h3><p>{{ description }}</p></div></li>
+            {% endfor %}
+          </ul>
+        </section>
+      </aside>
+    </div>
+
+    <section class="card instructions" aria-labelledby="setup-title">
+      <div class="panel-title"><h2 id="setup-title">Set up the table</h2><p>Use the map in three passes.</p></div>
+      <ol class="setup-list">
+        <li><span class="step-number">1</span><div><h3>Lay the terrain</h3><p>Start at row A at the top, then work down. Use the <strong>Terrain</strong> layer and the coordinate toggle to keep your place.</p></div></li>
+        <li><span class="step-number">2</span><div><h3>Place the tokens</h3><p>Switch to <strong>Numbers</strong>. The dots under a number show its dice pips. Red 6s and 8s roll most often.</p></div></li>
+        <li><span class="step-number">3</span><div><h3>Add the harbors</h3><p>In <strong>Full board</strong>, put each suggested harbor where its dock lines meet the coast. The marks are B for brick, L for lumber, W for wool, G for grain, and O for ore. Use your usual robber and pirate setup.</p></div></li>
+      </ol>
+      <details class="inventory">
+        <summary>Piece checklist</summary>
+        <ul class="inventory-list">
+          {% for key, quantity in inventory.items() %}<li><strong data-quantity="{{ key }}">{{ quantity }}</strong> {{ terrain_names[key]|lower }}</li>{% endfor %}
+          <li><strong id="number-total">38</strong> number tokens</li><li><strong>9</strong> suggested harbors</li>
+        </ul>
+        <p class="inventory-token-label">Number tokens by value</p>
+        <ul class="inventory-list token-counts" aria-label="Number token quantities">
+          {% for number, quantity in token_counts %}<li><strong>{{ number }}</strong><span data-token-value="{{ number }}">×{{ quantity }}</span></li>{% endfor %}
+        </ul>
+        <p><span id="gold-checklist-note">Leave one gold tile in the box.</span> Sea hexes show the water positions, including any filled by your usual frame or spare sea pieces.</p>
+      </details>
+    </section>
+    <footer class="footer"><span>Unofficial setup tool for the physical game</span><span id="board-id"></span></footer>
+  </main>
+
+  <dialog id="share-dialog" aria-labelledby="share-title">
+    <form method="dialog" class="dialog-inner">
+      <h2 id="share-title">Share this board</h2>
+      <p>Send this link to open the same setup.</p>
+      <label class="sr-only" for="share-url">Board link</label>
+      <input id="share-url" type="text" readonly>
+      <div class="dialog-actions">
+        <span id="share-feedback" role="status"></span>
+        <button class="button quiet" value="close">Close</button>
+        <button id="copy-link" class="button primary" type="button">Copy link</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="library-dialog" aria-labelledby="library-title">
+    <div class="dialog-inner">
+      <h2 id="library-title">My boards</h2>
+      <p id="library-scope">Saved and recent boards are kept in this browser. Use Share to keep a link elsewhere.</p>
+      <div class="library-shelves">
+        <section aria-labelledby="saved-title">
+          <h3 id="saved-title">Saved boards</h3>
+          <p id="saved-empty">Save a board you want to play again.</p>
+          <ul id="saved-boards" class="library-list"></ul>
+        </section>
+        <section aria-labelledby="recent-title">
+          <h3 id="recent-title">Recent boards</h3>
+          <p id="recent-empty">Boards you generate or open will appear here.</p>
+          <ul id="recent-boards" class="library-list"></ul>
+        </section>
+      </div>
+      <form method="dialog" class="dialog-actions"><button class="button quiet" value="close">Close</button></form>
+    </div>
+  </dialog>
+</body>
+</html>
