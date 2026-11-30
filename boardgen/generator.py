@@ -165,6 +165,28 @@ def _place_outer_numbers(outer, terrain, main_numbers, inventory, rng, *, strict
     return best[1] if best else None
 
 
+def draw_tiles(rng: Random, central_terrain: Counter, outer_terrain: Counter,
+               central_tokens: Counter, outer_tokens: Counter, *, strict: bool):
+    components = _walk_outer(rng, outer_terrain.total())
+    if components is None:
+        return None
+    outer = tuple(cell for part in components for cell in part)
+    main_terrain = _place(MAIN, central_terrain, rng)
+    side_terrain = _place(outer, outer_terrain, rng)
+    main_numbers = _place(MAIN, central_tokens, rng, numbers=True)
+    if not all((main_terrain, side_terrain, main_numbers)):
+        return None
+    terrain = main_terrain | side_terrain
+    side_numbers = _place_outer_numbers(outer, terrain, main_numbers, outer_tokens, rng, strict=strict)
+    if side_numbers is None:
+        return None
+    numbers = main_numbers | side_numbers
+    ids = {cell: 0 for cell in MAIN}
+    ids.update({cell: i for i, part in enumerate(components, 1) for cell in part})
+    tiles = tuple(Tile(cell, terrain.get(cell, "sea"), numbers.get(cell), ids.get(cell)) for cell in BOARD)
+    return tiles, components, terrain
+
+
 def _harbor_edges(cells, land):
     return [(cell, i, sea) for cell in cells for i, sea in enumerate(NEIGHBORS[cell])
             if sea in BOARD_SET and sea not in land]
@@ -232,7 +254,7 @@ def tile_warnings(tiles: tuple[Tile, ...], *, strict: bool = True):
 
 
 def validate(tiles: tuple[Tile, ...], harbors: tuple[Harbor, ...], gold: int = DEFAULT_GOLD,
-             version: int = GENERATOR_VERSION) -> None:
+             version: int = GENERATOR_VERSION, *, variable_start: bool = False) -> None:
     """Reject incomplete or physically inconsistent results before serving them."""
     outer_terrain, outer_tokens = outer_inventory(gold, version)
     land_inventory = MAIN_INVENTORY + outer_terrain
@@ -250,11 +272,19 @@ def validate(tiles: tuple[Tile, ...], harbors: tuple[Harbor, ...], gold: int = D
     for index, component in enumerate(islands(land - MAIN_SET), 1):
         if not 2 <= len(component) <= 7 or any(by_cell[cell].island != index for cell in component):
             raise ValueError("An outer island's assigned identity is incorrect.")
-    if Counter(by_cell[cell].terrain for cell in MAIN) != MAIN_INVENTORY:
-        raise ValueError("The central island terrain has the wrong inventory.")
-    if (Counter(by_cell[cell].number for cell in MAIN) != MAIN_TOKENS
-            or Counter(by_cell[cell].number for cell in land - MAIN_SET) != outer_tokens):
-        raise ValueError("The number tokens do not match the island inventories.")
+    main_terrain = Counter(by_cell[cell].terrain for cell in MAIN)
+    main_numbers = Counter(by_cell[cell].number for cell in MAIN)
+    outer_numbers = Counter(by_cell[cell].number for cell in land - MAIN_SET)
+    if variable_start:
+        if main_terrain.keys() != MAIN_INVENTORY.keys():
+            raise ValueError("The central island must include every basic terrain type.")
+        if main_numbers + outer_numbers != MAIN_TOKENS + outer_tokens:
+            raise ValueError("The number tokens do not match the board inventory.")
+    else:
+        if main_terrain != MAIN_INVENTORY:
+            raise ValueError("The central island terrain has the wrong inventory.")
+        if main_numbers != MAIN_TOKENS or outer_numbers != outer_tokens:
+            raise ValueError("The number tokens do not match the island inventories.")
     if any(by_cell[c].number is not None or by_cell[c].island is not None for c in BOARD_SET - land):
         raise ValueError("Water cannot have a number token or island designation.")
     warning = next(tile_warnings(tiles, strict=strict), None)
@@ -311,23 +341,10 @@ def generate_board(players: int, seed: int, gold: int = DEFAULT_GOLD,
         satisfactory = best_rank is not None and (not prefer_access or best_rank[:2] == (0, 0))
         if attempt >= CANDIDATES and satisfactory:
             break
-        components = _walk_outer(rng, outer_terrain.total())
-        if components is None:
+        draw = draw_tiles(rng, MAIN_INVENTORY, outer_terrain, MAIN_TOKENS, outer_tokens, strict=strict)
+        if draw is None:
             continue
-        outer = tuple(cell for part in components for cell in part)
-        main_terrain = _place(MAIN, MAIN_INVENTORY, rng)
-        side_terrain = _place(outer, outer_terrain, rng)
-        main_numbers = _place(MAIN, MAIN_TOKENS, rng, numbers=True)
-        if not all((main_terrain, side_terrain, main_numbers)):
-            continue
-        terrain = main_terrain | side_terrain
-        side_numbers = _place_outer_numbers(outer, terrain, main_numbers, outer_tokens, rng, strict=strict)
-        if side_numbers is None:
-            continue
-        numbers = main_numbers | side_numbers
-        ids = {cell: 0 for cell in MAIN}
-        ids.update({cell: i for i, part in enumerate(components, 1) for cell in part})
-        tiles = tuple(Tile(cell, terrain.get(cell, "sea"), numbers.get(cell), ids.get(cell)) for cell in BOARD)
+        tiles, components, terrain = draw
         balance = score_board(tiles, players)
         if (balance.opening.low_roll_hits < MIN_OPENING_HITS
                 or balance.opening.low_resources < MIN_OPENING_RESOURCES

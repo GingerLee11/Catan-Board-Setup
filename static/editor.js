@@ -1,7 +1,9 @@
 import { coastalEdges, drawHarborTargets, harborName } from "./map.js";
 
 const byId = (id) => document.getElementById(id);
-export const setupNotes = (board) => [...(board?.placement_notes ?? []), ...(board?.balance_notes ?? [])];
+export const setupNotes = (board) => [
+  ...(board?.placement_notes ?? []), ...(board?.balance_notes ?? []), ...(board?.focus_notes ?? []),
+];
 
 function deltaChip(label, amount, unit, higherIsBetter) {
   const chip = document.createElement("li");

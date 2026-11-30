@@ -1,14 +1,15 @@
 """Replay board edits and explain placement tradeoffs without blocking them."""
 
 from collections import Counter
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 import re
 
-from .balance import Balance, score_board
+from .balance import Balance, analyze_opening
 from .generator import Board, MAX_PRODUCTION_SPREAD, MIN_OPENING_HITS, MIN_OPENING_RESOURCES, tile_warnings
 from .harbors import central_sector, coastal_sites, harbors_too_close
+from .rebalance import FocusComparison, comparison_notes, decode_focus, encode_focus, focus_notes
 from .scenario import (
-    ACCESSIBLE_HARBORS_VERSION, BOARD, CELL_NAMES, HARBOR_COVERAGE_VERSION, NEIGHBORS, PIPS, SPACED_HARBORS_VERSION,
+    ACCESSIBLE_HARBORS_VERSION, BASICS, BOARD, CELL_NAMES, HARBOR_COVERAGE_VERSION, NEIGHBORS, PIPS, SPACED_HARBORS_VERSION,
     VERTICES, Harbor, Tile,
 )
 
@@ -20,7 +21,10 @@ _EDGE_NAMES = ("northeast", "east", "southeast", "southwest", "west", "northwest
 _PORT_NAMES = {"generic": "3:1 general", "brick": "2:1 brick", "wood": "2:1 lumber", "ore": "2:1 ore",
                "grain": "2:1 grain", "sheep": "2:1 wool"}
 _MAX_HISTORY = 512
+_MAX_LOG_LENGTH = 6000
 _HARBOR_INDEX_DIGITS = "0123456789abcdefghijklmnopqrstuvwxyz"
+_TERRAIN_TO_CODE = {name: code for code, name in _TERRAIN_CODES.items()}
+_SIMPLE_EDIT = re.compile(r"[tnTN][0-9]{4}|[hH][0-9a-z][0-9]{3}")
 
 
 class EditError(ValueError):
@@ -50,6 +54,25 @@ class Change:
     @property
     def destination(self) -> str:
         return f"{CELL_NAMES[BOARD[self.b]]} {_EDGE_NAMES[self.edge]} edge"
+
+
+@dataclass(frozen=True, slots=True)
+class RebalanceChange:
+    levels: tuple[int, ...]
+    tiles: tuple[Tile, ...]
+    active: bool = True
+
+    def encode(self) -> str:
+        # Store the arrangement, not a promise to run the search again. A
+        # saved rebalance remains exact even if the search changes.
+        layout = "1" + "".join(_TERRAIN_TO_CODE[t.terrain] + format(t.number, "x")
+                                for t in self.tiles if t.number is not None)
+        return ("r" if self.active else "R") + encode_focus(self.levels) + layout
+
+    def label(self, base: Board) -> str:
+        names = ("Brick", "Lumber", "Ore", "Grain", "Wool")
+        changed = ", ".join(f"{name} {level:+d}" for name, level in zip(names, self.levels) if level)
+        return f"Rebalanced starting resources ({changed})." if changed else "Rebalanced starting resources evenly."
 
 
 def _decode_layout(base: Board, layout: str) -> list[Tile]:
@@ -94,18 +117,39 @@ def _check_change(base: Board, change: Change) -> Change:
     return change
 
 
-def _decode_edits(base: Board, encoded: str) -> list[Change]:
-    if len(encoded) > 5 * _MAX_HISTORY:
+def _parse_focus(code: str) -> tuple[int, ...]:
+    try:
+        return decode_focus(code)
+    except ValueError as exc:
+        raise EditError(str(exc)) from exc
+
+
+def _decode_edits(base: Board, encoded: str) -> list[Change | RebalanceChange]:
+    if len(encoded) > _MAX_LOG_LENGTH:
         raise EditError("That edit history is too long for a share link.")
-    if not re.fullmatch(r"(?:[tnTN][0-9]{4}|[hH][0-9a-z][0-9]{3})*", encoded):
-        raise EditError("This edited board link has an invalid edit history.")
     result = []
-    for i in range(0, len(encoded), 5):
-        code, a, b, c, d = encoded[i:i + 5]
-        kind = code.lower()
-        change = (Change(kind, int(a, 36), int(b + c), int(d), code.islower()) if kind == "h"
-                  else Change(kind, int(a + b), int(c + d), active=code.islower()))
-        result.append(_check_change(base, change))
+    snapshot_size = 1 + 2 * sum(tile.island is not None for tile in base.tiles)
+    index = 0
+    while index < len(encoded):
+        if len(result) >= _MAX_HISTORY:
+            raise EditError("That edit history is too long for a share link.")
+        if encoded[index] in "rR":
+            layout_start = index + 1 + len(BASICS)
+            end = layout_start + snapshot_size
+            levels = _parse_focus(encoded[index + 1:layout_start])
+            tiles = tuple(_decode_layout(base, encoded[layout_start:end]))
+            result.append(RebalanceChange(levels, tiles, encoded[index].islower()))
+        else:
+            end = index + 5
+            chunk = encoded[index:end]
+            if not _SIMPLE_EDIT.fullmatch(chunk):
+                raise EditError("This edited board link has an invalid edit history.")
+            code, a, b, c, d = chunk
+            kind = code.lower()
+            change = (Change(kind, int(a, 36), int(b + c), int(d), code.islower()) if kind == "h"
+                      else Change(kind, int(a + b), int(c + d), active=code.islower()))
+            result.append(_check_change(base, change))
+        index = end
     return result
 
 
@@ -127,7 +171,11 @@ def _parse_harbor(base: Board, move: str) -> Change:
     return _check_change(base, Change("h", int(parts[0]), _CELL_INDEX[parts[1]], int(parts[2])))
 
 
-def _apply(change: Change, tiles: list[Tile], harbors: list[Harbor]) -> bool:
+def _apply(change: Change | RebalanceChange, tiles: list[Tile], harbors: list[Harbor]) -> bool:
+    if isinstance(change, RebalanceChange):
+        moved = tuple(tiles) != change.tiles
+        tiles[:] = change.tiles
+        return moved
     if change.kind == "h":
         old = harbors[change.a]
         coast = tiles[change.b].cell
@@ -231,7 +279,8 @@ def _placement_notes(base: Board, board: Board) -> list[str]:
 
 def edited_payload(base: Board, layout: str = "", edits: str = "", *, layout_off: bool = False,
                    move: str | None = None, harbor: str | None = None, toggle: str | None = None,
-                   reset: bool = False) -> dict:
+                   reset: bool = False, priorities: tuple[int, ...] | None = None,
+                   comparison: FocusComparison | None = None) -> dict:
     if sum((move is not None, harbor is not None, toggle is not None, reset)) > 1:
         raise EditError("Choose one editing action at a time.")
     imported = _decode_layout(base, layout) if layout else None
@@ -249,21 +298,61 @@ def edited_payload(base: Board, layout: str = "", edits: str = "", *, layout_off
 
     tiles = imported if imported is not None and not layout_off else list(base.tiles)
     harbors = list(base.harbors)
-    applied = [change.active and _apply(change, tiles, harbors) for change in changes]
+    latest_focus = None
+    before_focus = None
+    applied = []
+    for change in changes:
+        if change.active and isinstance(change, RebalanceChange):
+            latest_focus, before_focus = change, tuple(tiles)
+        applied.append(change.active and _apply(change, tiles, harbors))
     if move is not None or harbor is not None:
         if len(changes) >= _MAX_HISTORY:
             raise EditError("This board has reached the shareable edit history limit.")
         addition = _parse_swap(base, move) if move is not None else _parse_harbor(base, harbor)
-        if not _apply(addition, tiles, harbors):
+        changed = _apply(addition, tiles, harbors)
+        if not changed:
             raise EditError("That move wouldn't change the board. Pick a different destination.")
         changes.append(addition)
         applied.append(True)
-    if not layout and not changes:
-        return base.to_dict()
-
     tile_tuple = tuple(tiles)
-    result = replace(base, tiles=tile_tuple, harbors=tuple(harbors),
-                     balance=base.balance if tile_tuple == base.tiles else score_board(tile_tuple, base.players))
+    balance, access = analyze_opening(tile_tuple, base.players)
+    access_payload = {resource: asdict(value) for resource, value in access.items()}
+    result = replace(base, tiles=tile_tuple, harbors=tuple(harbors), balance=balance)
+    focus_payload = {}
+    if priorities is not None:
+        focus_payload = {
+            "priorities": encode_focus(priorities),
+            "opening_focus": dict(zip(BASICS, priorities)),
+            "focus_notes": comparison_notes(comparison, balance, access, priorities),
+        }
+        if comparison is not None:
+            focus_payload.update({
+                "comparison": comparison.encode(),
+                "before_opening_access": {resource: {"percent": percent}
+                                          for resource, percent in zip(BASICS, comparison.access)},
+            })
+    if latest_focus is not None:
+        prior, prior_access = analyze_opening(before_focus, base.players)
+        notes = focus_notes(prior, prior_access, balance, access, latest_focus.levels)
+        retained = before_focus == latest_focus.tiles
+        if retained:
+            notes.insert(0, "This saved rebalance kept the earlier layout. Select Rebalance to generate a fresh board.")
+        focus_payload.update({
+            "opening_focus": dict(zip(BASICS, latest_focus.levels)),
+            "before_opening_access": {resource: asdict(value) for resource, value in prior_access.items()},
+            "focus_notes": notes,
+            "rebalance_retained_layout": retained,
+        })
+    if not layout and not changes:
+        return {
+            **base.to_dict(), **focus_payload, "opening_access": access_payload,
+            **({"balance_notes": _balance_notes(balance), "placement_notes": _placement_notes(base, base)}
+               if priorities is not None else {}),
+        }
+
+    edit_string = "".join(change.encode() for change in changes)
+    if len(edit_string) > _MAX_LOG_LENGTH:
+        raise EditError("This board has reached the shareable edit history limit.")
     history = []
     if layout:
         history.append({"id": "layout", "label": "Imported terrain and token layout.", "active": not layout_off})
@@ -272,8 +361,10 @@ def edited_payload(base: Board, layout: str = "", edits: str = "", *, layout_off
                    for i, (change, effective) in enumerate(zip(changes, applied)))
     return {
         **result.to_dict(),
+        **focus_payload,
         **({"layout": layout, "layout_off": layout_off} if layout else {}),
-        "edits": "".join(change.encode() for change in changes),
+        "edits": edit_string,
+        "opening_access": access_payload,
         "edit_history": history,
         "at_original": result.tiles == base.tiles and result.harbors == base.harbors,
         "original_balance": base.balance.to_dict(),

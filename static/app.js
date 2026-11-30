@@ -1,9 +1,10 @@
 import { drawMap, LABELS, pips } from "./map.js";
 import { BoardEditor, setupNotes } from "./editor.js";
+import { OpeningFocus } from "./focus.js";
 import { BoardLibrary, LIBRARY_KEY, boardKey, layoutTag } from "./library.js";
 
 const byId = (id) => document.getElementById(id);
-const state = { board: null, busy: false, zoom: 0, request: 0 };
+const state = { board: null, busy: false, rebalancing: false, zoom: 0, request: 0 };
 const version = document.body.dataset.version;
 const defaultGold = document.body.dataset.defaultGold;
 const boardAPI = document.body.dataset.boardApi;
@@ -37,7 +38,8 @@ function fromURL() {
   return { players: query.get("players") ?? "6", seed: query.get("board"),
     gold: query.get("gold") ?? defaultGold, v: query.get("v") ?? version,
     layout: query.get("layout") ?? "", layout_off: query.get("layout_off") === "1",
-    edits: query.get("edits") ?? "" };
+    edits: query.get("edits") ?? "", priorities: query.get("priorities") ?? "",
+    comparison: query.get("comparison") ?? "" };
 }
 
 function boardURL(board) {
@@ -48,6 +50,8 @@ function boardURL(board) {
     ...(board.layout ? { layout: board.layout } : {}),
     ...(board.layout_off ? { layout_off: "1" } : {}),
     ...(board.edits ? { edits: board.edits } : {}),
+    ...(board.priorities ? { priorities: board.priorities } : {}),
+    ...(board.comparison ? { comparison: board.comparison } : {}),
   }).toString();
   url.hash = "";
   return url;
@@ -56,7 +60,7 @@ function boardURL(board) {
 function updateControls() {
   const busy = state.busy || Boolean(editor.pending);
   byId("new-board").disabled = busy;
-  byId("new-label").textContent = state.busy ? "Drawing…" : "New board";
+  byId("new-label").textContent = state.busy && !state.rebalancing ? "Drawing…" : "New board";
   choices.forEach((choice) => { choice.disabled = busy; });
   goldInput.disabled = busy;
   byId("previous").disabled = busy || !state.board || !previousBoard();
@@ -72,6 +76,7 @@ function updateControls() {
   byId("zoom-in").disabled = !state.board || state.zoom === levels.length - 1;
   byId("zoom-reset").disabled = !state.board || !state.zoom;
   chart.setAttribute("aria-busy", String(state.busy));
+  focusControls.setBusy(busy || !state.board, state.rebalancing);
 }
 
 function showError(message) {
@@ -117,6 +122,7 @@ function showBoard(board) {
   ).size + " islands · " + board.gold + " gold";
   byId("legacy-board").hidden = board.version >= Number(version);
   paintInventory(board);
+  focusControls.paintBoard(board);
   const warnings = setupNotes(board);
   byId("setup-warnings").hidden = !warnings.length;
   byId("setup-warning-title").textContent = "Setup warnings (" + warnings.length + ")";
@@ -151,7 +157,7 @@ function restoreChoices() {
   }
 }
 
-function apiURL({ players, gold, seed, v, layout, layout_off: layoutOff, edits }) {
+function apiURL({ players, gold, seed, v, layout, layout_off: layoutOff, edits, priorities, comparison }) {
   const target = new URL(boardAPI, location.href);
   target.searchParams.set("players", players);
   target.searchParams.set("gold", gold);
@@ -160,33 +166,43 @@ function apiURL({ players, gold, seed, v, layout, layout_off: layoutOff, edits }
   if (layout) target.searchParams.set("layout", layout);
   if (layoutOff) target.searchParams.set("layout_off", "1");
   if (edits) target.searchParams.set("edits", edits);
+  if (priorities) target.searchParams.set("priorities", priorities);
+  if (comparison) target.searchParams.set("comparison", comparison);
   return target;
 }
 
 async function getBoard({ players, gold = defaultGold, seed = null, v = version, layout = "", layout_off = false,
-                          edits = "", historyMode = "push" }) {
+                          edits = "", priorities = "", comparison = "", historyMode = "push", focus = null }) {
   if (editor.active) closeEditor();
   const request = ++state.request;
-  const replaced = seed === null ? state.board : null;
+  const rebalancing = focus !== null;
+  const replaced = seed === null || rebalancing ? state.board : null;
   state.busy = true;
+  state.rebalancing = rebalancing;
   updateControls();
   if (!state.board) byId("map-placeholder").textContent = "Charting a new board…";
   errorBox.hidden = true;
-  status.textContent = "Drawing a board.";
+  status.textContent = rebalancing ? "Rebalancing starting resources." : "Drawing a board.";
+  if (rebalancing) focusControls.feedback("Drawing new islands, terrain, tokens, and harbors…");
 
   try {
-    const target = apiURL({ players, gold, seed, v, layout, layout_off, edits });
+    const target = apiURL({ players, gold, seed, v, layout, layout_off, edits, priorities, comparison });
     if (seed === null && state.board) target.searchParams.set("avoid", state.board.seed);
+    if (rebalancing) target.searchParams.set("focus", focus);
     const response = await fetch(target, { headers: { Accept: "application/json" }, cache: "no-store" });
     const data = await response.json().catch(() => null);
     if (request !== state.request) return;
     if (!response.ok || !data) {
-      showError(data?.error ?? "The board could not be drawn. Try again.");
+      if (rebalancing) focusControls.feedback(data?.error ?? "Could not rebalance this board. It is unchanged.", true);
+      else showError(data?.error ?? "The board could not be drawn. Try again.");
       restoreChoices();
       return;
     }
     showBoard(data);
     state.board = data;
+    if (rebalancing) {
+      focusControls.feedback("Fresh board drawn for these priorities. Use Previous to return to the earlier layout.");
+    }
     editor.renderHistory();
     library.remember(data, replaced);
     if (libraryDialog.open) paintLibrary();
@@ -196,11 +212,13 @@ async function getBoard({ players, gold = defaultGold, seed = null, v = version,
     }
   } catch {
     if (request !== state.request) return;
-    showError("Could not load a board. Check your connection and try New board.");
+    if (rebalancing) focusControls.feedback("Could not rebalance the board. It is unchanged. Try again.", true);
+    else showError("Could not load a board. Check your connection and try New board.");
     restoreChoices();
   } finally {
     if (request === state.request) {
       state.busy = false;
+      state.rebalancing = false;
       updateControls();
     }
   }
@@ -256,7 +274,7 @@ function renderShelf(id, entries, saved) {
     const caption = document.createElement("span");
     caption.className = "library-item-caption";
     const history = layoutTag(board);
-    const badge = history || (board.version === 1 ? "Original rules" : "");
+    const badge = history || (board.priorities ? "Opening priorities" : board.version === 1 ? "Original rules" : "");
     caption.textContent = board.players + " players · " + board.gold + " gold" + (badge ? " · " + badge : "");
     label.append(title, caption);
     const controls = document.createElement("div");
@@ -432,6 +450,12 @@ function beginEditor() {
 byId("edit-board").addEventListener("click", () => {
   if (editor.active) closeEditor(true);
   else beginEditor();
+});
+
+const focusControls = new OpeningFocus((focus) => {
+  if (state.board && !state.busy && !editor.pending) {
+    getBoard({ ...state.board, v: state.board.version, focus });
+  }
 });
 
 const link = fromURL();

@@ -167,6 +167,31 @@ h1 { font: normal clamp(2rem, 4vw, 3.55rem)/1.06 var(--serif); letter-spacing: -
 .setup-warnings { margin-top: 12px; padding: 8px; background: #faf0dc; color: #704c1b; border: 1px solid #ead5af; border-radius: 8px; font-size: .875rem; }
 .setup-warnings ul { margin: 5px 0 0; padding-left: 17px; max-height: 190px; overflow: auto; }
 .setup-warnings li + li { margin-top: 4px; }
+.focus-card { padding: 15px 17px; }
+.focus-card > summary { color: var(--ink); font-size: 1rem; cursor: pointer; }
+.focus-card > summary small {
+  margin-left: 5px; padding: 2px 5px; border-radius: 4px; font-size: .75rem;
+  background: #e5ede3; color: var(--teal-dark);
+}
+.focus-body { font-size: .875rem; }
+#focus-help { color: var(--muted); margin-top: 9px; }
+.focus-key { color: var(--muted); margin: 7px 0 9px; font-size: .8125rem; }
+.focus-row {
+  display: grid; grid-template-columns: minmax(80px, 1fr) auto;
+  gap: 1px 9px; align-items: center; padding: 5px 0; border-top: 1px solid var(--line);
+}
+.focus-row label { display: flex; align-items: center; gap: 5px; font-weight: 710; }
+.focus-row input { min-width: 0; width: 100%; margin: 0; accent-color: var(--resource); cursor: pointer; height: 22px; }
+.focus-access { font-variant-numeric: tabular-nums; justify-self: end; }
+.focus-row output { color: var(--muted); min-width: 70px; justify-self: end; text-align: right; }
+.focus-up { color: #215447; }
+.focus-down { color: #8b511b; }
+.focus-actions { display: flex; flex-wrap: wrap; gap: 6px; justify-content: space-between; margin-top: 8px; }
+.focus-actions .button { padding-inline: 10px; min-height: 38px; }
+.focus-preview, #focus-feedback { margin-top: 7px; }
+.focus-preview, .focus-notes, #focus-feedback[data-tone="error"] { color: #704c1b; }
+.focus-notes { padding: 6px 6px 6px 22px; margin: 7px 0 0; background: #faf0dc; border-radius: 6px; }
+.focus-notes li + li { margin-top: 3px; }
 .segments button { min-height: 34px; background: transparent; border: 0; color: var(--muted); font-size: .875rem; padding-inline: 11px; }
 .segments button:hover { color: var(--teal-dark); }
 .coordinate-toggle { font-size: .875rem; color: var(--muted); display: flex; align-items: center; gap: 7px; cursor: pointer; min-height: 36px; }
@@ -351,7 +376,7 @@ dialog::backdrop { background: #102d32a8; }
 @media print {
   * { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
   body { background: white; }
-  .masthead, .new-controls, .map-actions, .layer-tools, .zoom, .tile-info, .scores, .legacy-note, .editor-panel, .editor-history, #harbor-targets,
+  .masthead, .new-controls, .map-actions, .layer-tools, .zoom, .tile-info, .scores, .focus-card, .legacy-note, .editor-panel, .editor-history, #harbor-targets,
   .instructions, .footer > :first-child, dialog, .notice { display: none !important; }
   .page { padding: 0; }
   .intro { margin-bottom: 3mm; }

@@ -31,8 +31,9 @@ Open [http://127.0.0.1:8000](http://127.0.0.1:8000). Leave the terminal running 
 3. Use **Full board** to place the suggested harbors. Try **Share** in a second tab on the same host, or **Print** for a landscape copy with house rules. A link from a local server works only on that computer, unless you host the app or serve it on your network.
 4. Select **Previous** to revisit an earlier draw or **Save** to keep a favorite. **My boards** lists saved boards and the last 25 distinct boards you opened or generated. This library persists in the same browser on the same site. Use **Share** if you want to move a board to another device or keep a copy outside the browser.
 5. Select **Edit board** to swap terrain or number tokens, or to move harbors. Swapping in one mode leaves the other pieces in place. The map also supports arrow keys and Enter or Space for land selection.
+6. Open **Starting resource balance**, adjust the five priorities, and select **Rebalance**. Try raising lumber and wool to favor opening access for a seafaring game. Use **Set all even** to reset the sliders before applying another rebalance.
 
-For a repeatable example, open [board 1729 with three gold tiles](http://127.0.0.1:8000/?players=6&board=1729&v=5&gold=3). Links include the player count, seed, gold count, and generator version. Older links still open their exact layouts with their original harbor rules.
+For a repeatable example, open [board 1729 with three gold tiles](http://127.0.0.1:8000/?players=6&board=1729&v=6&gold=3). Links include the player count, seed, gold count, and generator version. Older links still open their exact layouts with their original harbor rules.
 
 ### The scenario and balance rules
 
@@ -40,7 +41,17 @@ For a repeatable example, open [board 1729 with three gold tiles](http://127.0.0
 - Each new draw has 11 harbors. Six cover the six directions around the central island, and each outer island gets one. Harbors on the same island do not sit on neighboring coast or water hexes. Harbors on different islands can be closer, though the generator prefers more space when it can. It first looks for a dock corner that touches two productive land tiles and prefers hosts without a 6 or 8. Among comparable choices it favors fewer pips on the host and at the two dock corners. There are six general 3:1 harbors and one 2:1 harbor for each basic resource, and a 2:1 harbor cannot sit on matching terrain. Robber, pirate, turn order, and other pieces follow your usual tabletop rules.
 - Both starting pieces go on the central island. Cities are safe from the first barbarian attack. The first time **each player** settles **each outer island**, that player gets +2 VP on top of normal building points, even if another player settled there earlier.
 - Opening balance runs 16 modeled drafts with the spacing rule and reverse-order city placement. It looks at the lower end of starts, combining the chance of any productive roll, resource variety, and the gap between seats. Two tiles with the same number count once for the chance of a productive roll. This is an estimate, not a promise about dice.
-- Whole-board production adds dice pips for each basic resource, across every island. Gold is left out of the basic totals because it is flexible. The generator tries multiple valid draws under a bounded search and prioritizes opening quality. It requires enough opening coverage and variety and caps the difference between the highest and lowest basic-resource totals at eight pips.
+- Whole-board production adds dice pips for each basic resource, across every island. Gold is left out of the basic totals because it is flexible. **New board** tries multiple valid draws under a bounded search and prioritizes opening quality. It requires enough opening coverage and variety and caps the difference between the highest and lowest basic-resource totals at eight pips.
+
+### Rebalance starting resources
+
+The sliders are relative. Raising every resource equally is the same as setting them all to **Even**. Rebalance looks at both the starting settlement and city in the same modeled drafts as the opening score. It favors direct access to the chosen resources, especially from weaker starting pairs. A percentage is the share of pairs that can produce that resource on at least 3 of 36 dice outcomes. It is not a guarantee about a particular player's picks or rolls.
+
+Rebalance generates a fresh map. It can change the outer island shapes and positions, terrain, number tokens, and harbors. Pieces can move between the central island and the outer islands. It keeps the selected player count and gold count, the physical piece inventory, and the centered starting-island scenario.
+
+The search prefers maps that meet the normal opening and whole-board balance targets. It picks a fresh result even when it can't beat the old board in every measure. The controls show changes in access and flag shortages or tradeoffs.
+
+Use **Previous** to return to the older board with its edit history intact. Each redraw starts its own edit history. **Save** and **Share** keep the exact new map, applied priorities, and comparison. Saved rebalances from the earlier fixed-map editor still reopen with their original edit history.
 
 ### Editing and sharing
 

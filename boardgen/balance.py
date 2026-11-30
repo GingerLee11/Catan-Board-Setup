@@ -12,6 +12,7 @@ ROLL_WEIGHT = tuple(
     for mask in range(1 << len(TOKENS))
 )
 DRAFT_SAMPLES = 16
+ACCESS_PIPS = 3
 
 
 def _geometry():
@@ -53,6 +54,12 @@ class Production:
 
 
 @dataclass(frozen=True, slots=True)
+class ResourceAccess:
+    percent: int
+    low_pips: int
+
+
+@dataclass(frozen=True, slots=True)
 class Balance:
     opening: Opening
     production: Production
@@ -82,7 +89,7 @@ def score_production(terrain, numbers) -> Production:
                       round(sum(abs(pips - average) for pips in totals.values()), 1))
 
 
-def score_board(tiles: tuple[Tile, ...], players: int, drafts: int = DRAFT_SAMPLES) -> Balance:
+def _opening_drafts(tiles: tuple[Tile, ...], players: int, drafts: int) -> tuple[Opening, list[tuple[int, int]]]:
     """Draft across real corners with spacing and reverse-order city picks.
 
     Count distinct rolls across both pieces once. Pips from every tile still
@@ -104,6 +111,7 @@ def score_board(tiles: tuple[Tile, ...], players: int, drafts: int = DRAFT_SAMPL
 
     rng = Random(0xCA7A + players)
     hit_samples, resource_samples, gaps = [], [], []
+    pairs = []
     for _ in range(drafts):
         blocked = 0
         settlements = []
@@ -135,6 +143,7 @@ def score_board(tiles: tuple[Tile, ...], players: int, drafts: int = DRAFT_SAMPL
             blocked |= START_BLOCKS[choice]
             round_hits.append(hits)
             resource_samples.append(diversity)
+            pairs.append((first, choice))
         hit_samples.extend(round_hits)
         gaps.append(max(round_hits) - min(round_hits))
 
@@ -143,6 +152,36 @@ def score_board(tiles: tuple[Tile, ...], players: int, drafts: int = DRAFT_SAMPL
     gap = _percentile(gaps, 1, 2)
     # Rank by the lower end of starts, diversity, and the typical seat gap.
     opening = Opening(low_hits, low_resources, gap, round(low_hits + 2 * low_resources - gap / 2, 1), drafts)
-    production = score_production({tile.cell: tile.terrain for tile in tiles},
-                                  {tile.cell: tile.number for tile in tiles})
-    return Balance(opening, production)
+    return opening, pairs
+
+
+def _whole_board(tiles: tuple[Tile, ...]) -> Production:
+    return score_production({tile.cell: tile.terrain for tile in tiles},
+                            {tile.cell: tile.number for tile in tiles})
+
+
+def score_board(tiles: tuple[Tile, ...], players: int, drafts: int = DRAFT_SAMPLES) -> Balance:
+    opening, _ = _opening_drafts(tiles, players, drafts)
+    return Balance(opening, _whole_board(tiles))
+
+
+def analyze_opening(tiles: tuple[Tile, ...], players: int) -> tuple[Balance, dict[str, ResourceAccess]]:
+    """Score a board and measure direct access to each resource in the same drafts."""
+    opening, pairs = _opening_drafts(tiles, players, DRAFT_SAMPLES)
+    by_cell = {tile.cell: tile for tile in tiles}
+    per_site = []
+    for cells in START_SITES:
+        masks = dict.fromkeys(BASICS, 0)
+        for cell in cells:
+            tile = by_cell[cell]
+            if tile.terrain in masks:
+                masks[tile.terrain] |= NUMBER_BITS[tile.number]
+        per_site.append(masks)
+    access = {}
+    for resource in BASICS:
+        pips = [ROLL_WEIGHT[per_site[a][resource] | per_site[b][resource]] for a, b in pairs]
+        access[resource] = ResourceAccess(
+            round(100 * sum(p >= ACCESS_PIPS for p in pips) / len(pips)),
+            _percentile(pips, 1, 5),
+        )
+    return Balance(opening, _whole_board(tiles)), access

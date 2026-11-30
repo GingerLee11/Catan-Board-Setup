@@ -4,6 +4,8 @@ const RECENT_LIMIT = 25;
 
 export function boardReference(board) {
   const ref = { players: board.players, seed: board.seed, version: board.version, gold: board.gold ?? 3 };
+  if (board.priorities) ref.priorities = board.priorities;
+  if (board.comparison) ref.comparison = board.comparison;
   if (board.layout) {
     ref.layout = board.layout;
     if (board.layout_off) ref.layout_off = true;
@@ -15,7 +17,8 @@ export function boardReference(board) {
 export function boardKey(board) {
   if (!board) return "";
   const { players, seed, version, gold } = boardReference(board);
-  return [version, players, gold, seed, board.layout ?? "", board.layout_off ? "off" : "", board.edits ?? ""].join(":");
+  return [version, players, gold, seed, board.layout ?? "", board.layout_off ? "off" : "", board.edits ?? "",
+    board.priorities ?? "", board.comparison ?? ""].join(":");
 }
 
 export function layoutTag(board) {
@@ -38,9 +41,15 @@ function clean(entries) {
     if (value.layout !== undefined && (typeof value.layout !== "string"
         || (value.layout && (value.layout.length !== 1 + 2 * (35 + value.gold)
           || !/^1(?:[bwogsx][2345689abc]){37,39}$/.test(value.layout))))) continue;
-    if (value.edits !== undefined && (typeof value.edits !== "string" || value.edits.length > 2560
-        || !/^(?:[tnTN][0-9]{4}|[hH][0-9a-z][0-9]{3})*$/.test(value.edits))) continue;
+    const land = 35 + value.gold;
+    const editPattern = new RegExp("^(?:[tnTN][0-9]{4}|[hH][0-9a-z][0-9]{3}|[rR][0-4]{5}1(?:[bwogsx][2345689abc]){"
+      + land + "})*$");
+    if (value.edits !== undefined && (typeof value.edits !== "string" || value.edits.length > 6000
+        || !editPattern.test(value.edits))) continue;
     if (value.layout_off !== undefined && typeof value.layout_off !== "boolean") continue;
+    if (value.priorities !== undefined && (typeof value.priorities !== "string" || !/^[0-4]{5}$/.test(value.priorities))) continue;
+    if (value.comparison !== undefined && (!value.priorities || typeof value.comparison !== "string"
+        || !/^[0-9]{21}$/.test(value.comparison))) continue;
     const key = boardKey(value);
     if (found.has(key)) continue;
     found.add(key);

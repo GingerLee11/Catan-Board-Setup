@@ -5,11 +5,12 @@ from functools import lru_cache
 
 from flask import Flask, jsonify, render_template, request, url_for
 
-from boardgen.balance import DRAFT_SAMPLES
+from boardgen.balance import ACCESS_PIPS, DRAFT_SAMPLES
 from boardgen.editing import EditError, edited_payload
 from boardgen.generator import MAX_SEED, GenerationError, generate_board
+from boardgen.rebalance import FocusComparison, decode_focus, generate_focused_board
 from boardgen.scenario import (
-    DEFAULT_GOLD, GENERATOR_VERSION, GOLD_COUNTS, HOUSE_RULES, LAND_INVENTORY, LEGACY_VERSION,
+    DEFAULT_GOLD, FULL_REDRAW_VERSION, GENERATOR_VERSION, GOLD_COUNTS, HOUSE_RULES, LAND_INVENTORY, LEGACY_VERSION,
     MAIN_TOKENS, OUTER_TOKENS, SEA_COUNT, SUPPORTED_VERSIONS, TERRAIN, harbor_inventory,
 )
 
@@ -18,9 +19,11 @@ def create_app() -> Flask:
     app = Flask(__name__)
 
     @lru_cache(maxsize=64)
-    def base_board(players, seed, gold, version):
+    def base_board(players, seed, gold, version, priorities=None):
         # Swaps refer to the same generated board. Keep a small, disposable
         # cache so the site doesn't regenerate it for every move.
+        if priorities is not None:
+            return generate_focused_board(players, seed, gold, priorities)
         return generate_board(players, seed, gold, version)
 
     @app.get("/")
@@ -30,6 +33,7 @@ def create_app() -> Flask:
                                token_counts=sorted((MAIN_TOKENS + OUTER_TOKENS).items()),
                                harbor_counts=harbor_inventory(GENERATOR_VERSION),
                                board_api=url_for("boards"), draft_samples=DRAFT_SAMPLES,
+                               access_pips=ACCESS_PIPS,
                                default_gold=DEFAULT_GOLD, gold_counts=GOLD_COUNTS)
 
     @app.get("/healthz")
@@ -59,7 +63,17 @@ def create_app() -> Flask:
             harbor = request.args.get("harbor")
             toggle = request.args.get("toggle")
             reset = request.args.get("reset") == "1"
-            if (layout or edits or move is not None or harbor is not None or toggle is not None or reset) and seed is None:
+            focus = request.args.get("focus")
+            priorities_code = request.args.get("priorities")
+            comparison_code = request.args.get("comparison")
+            if priorities_code is not None and version != FULL_REDRAW_VERSION:
+                raise ValueError("Opening priorities aren't supported by this board version.")
+            if comparison_code is not None and priorities_code is None:
+                raise ValueError("An opening comparison needs its original priorities.")
+            priorities = decode_focus(priorities_code) if priorities_code is not None else None
+            comparison = FocusComparison.decode(comparison_code) if comparison_code is not None else None
+            if (layout or edits or move is not None or harbor is not None or toggle is not None or reset
+                    or focus is not None or priorities is not None) and seed is None:
                 raise ValueError("An edited board needs its original board ID.")
         except ValueError as exc:
             return jsonify(error=str(exc)), 400
@@ -68,9 +82,32 @@ def create_app() -> Flask:
             if seed == avoid:
                 seed = (seed + 1) & MAX_SEED
         try:
-            board = base_board(players, seed, gold, version)
+            board = base_board(players, seed, gold, version, priorities)
+            if focus is not None:
+                if move is not None or harbor is not None or toggle is not None or reset:
+                    raise EditError("Choose one board action at a time.")
+                try:
+                    requested = decode_focus(focus)
+                except ValueError as exc:
+                    raise EditError(str(exc)) from exc
+                prior = edited_payload(board, layout, edits, layout_off=layout_off, priorities=priorities,
+                                       comparison=comparison)
+                next_seed = secrets.randbits(32)
+                if next_seed == seed:
+                    next_seed = (next_seed + 1) & MAX_SEED
+                before_shape = tuple(tile["island"] for tile in prior["tiles"])
+                for attempt in range(3):
+                    if next_seed == seed:
+                        next_seed = (next_seed + 1) & MAX_SEED
+                    new_board = base_board(players, next_seed, gold, FULL_REDRAW_VERSION, requested)
+                    if tuple(tile.island for tile in new_board.tiles) != before_shape or attempt == 2:
+                        break
+                    next_seed = (next_seed + 1) & MAX_SEED
+                return jsonify(edited_payload(new_board, priorities=requested,
+                                              comparison=FocusComparison.from_payload(prior)))
             return jsonify(edited_payload(board, layout, edits, layout_off=layout_off,
-                                          move=move, harbor=harbor, toggle=toggle, reset=reset))
+                                          move=move, harbor=harbor, toggle=toggle, reset=reset,
+                                          priorities=priorities, comparison=comparison))
         except GenerationError as exc:
             return jsonify(error=str(exc)), 503
         except EditError as exc:

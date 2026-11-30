@@ -194,6 +194,32 @@
           </div>
         </section>
 
+        <details id="focus-panel" class="card focus-card">
+          <summary><span>Starting resource balance</span><small id="focus-applied" hidden>Adjusted</small></summary>
+          <div class="focus-body">
+            <p id="focus-help">Set priorities for the central island, then draw a fresh board. Outer islands, terrain, tokens, and harbors can all move.</p>
+            <p class="focus-key">Percentages show modeled starting pairs that can produce each resource on at least {{ access_pips }} of 36 dice outcomes.</p>
+            <form id="focus-form">
+              {% for resource, name in [("brick","Brick"),("wood","Lumber"),("ore","Ore"),("grain","Grain"),("sheep","Wool")] %}
+              <div class="focus-row">
+                <label for="focus-{{ resource }}"><i class="swatch {{ resource }}"></i>{{ name }}</label>
+                <span class="focus-access" id="focus-access-{{ resource }}">—</span>
+                <input type="range" id="focus-{{ resource }}" data-focus-resource="{{ resource }}" class="{{ resource }}"
+                       min="-2" max="2" step="1" value="0" aria-describedby="focus-help">
+                <output id="focus-level-{{ resource }}" for="focus-{{ resource }}" aria-hidden="true">Even</output>
+              </div>
+              {% endfor %}
+              <p id="focus-preview" class="focus-preview" hidden></p>
+              <div class="focus-actions">
+                <button id="even-focus" class="button quiet" type="button" disabled>Set all even</button>
+                <button id="rebalance" class="button primary" type="submit" disabled>Rebalance</button>
+              </div>
+              <p id="focus-feedback" role="status" hidden></p>
+              <ul id="focus-notes" class="focus-notes" hidden></ul>
+            </form>
+          </div>
+        </details>
+
         <section class="card rules-card" aria-labelledby="rules-title">
           <div class="panel-title"><h2 id="rules-title">At your table</h2><p>House rules for this scenario</p></div>
           <ul class="rules">

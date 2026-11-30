@@ -150,6 +150,88 @@ def exercise_extra_harbor(browser, url, errors):
     context.close()
 
 
+def exercise_opening_focus(browser, url, output, errors):
+    desktop = browser.new_context(viewport={"width": 1440, "height": 1000})
+    page = desktop.new_page()
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.goto(url)
+    ready(page, gold=4)
+    page.get_by_role("button", name="Edit board", exact=True).click()
+    tiles = page.locator(".land-cell")
+    first = tiles.first.locator("title").text_content().split(" · ")[1]
+    second = next(i for i, title in enumerate(tiles.locator("title").all_text_contents()) if title.split(" · ")[1] != first)
+    tiles.first.click()
+    tiles.nth(second).click()
+    expect(page.locator("#edit-history-list li")).to_have_count(1)
+    assert "edits=t" in page.url
+    edited = page.url
+    page.get_by_role("button", name="Done", exact=True).click()
+    original = page.locator(".land-cell title").all_text_contents()
+    original_coast = page.locator(".land-cell").evaluate_all("(nodes) => nodes.map(node => node.dataset.cell)")
+    harbors = page.locator(".harbor title").all_text_contents()
+    page.get_by_text("Starting resource balance", exact=True).click()
+    panel = page.locator("#focus-panel")
+    expect(panel.get_by_role("slider")).to_have_count(5)
+    panel.get_by_role("slider", name="Lumber", exact=True).press("End")
+    panel.get_by_role("slider", name="Wool", exact=True).press("End")
+    assert page.locator(".land-cell title").all_text_contents() == original
+    with page.expect_response(lambda response: "focus=24224" in response.url) as fresh:
+        panel.get_by_role("button", name="Rebalance", exact=True).click()
+    expect(panel.locator("#focus-feedback")).to_have_text(
+        "Fresh board drawn for these priorities. Use Previous to return to the earlier layout."
+    )
+    ready(page, gold=4)
+    result = fresh.value.json()
+    for note in result.get("focus_notes", []):
+        expect(panel.locator("#focus-notes")).to_contain_text(note)
+    assert result["opening_focus"]["wood"] == result["opening_focus"]["sheep"] == 2
+    assert page.locator(".harbor title").all_text_contents() != harbors
+    assert page.locator(".land-cell").evaluate_all("(nodes) => nodes.map(node => node.dataset.cell)") != original_coast
+    changed = page.locator(".land-cell title").all_text_contents()
+    assert changed != original
+    expect(page.locator("#edit-history-list li")).to_have_count(0)
+    focused = page.url
+    query = parse_qs(urlsplit(focused).query)
+    assert query["board"] == [str(result["seed"])] and query["board"] != parse_qs(urlsplit(url).query)["board"]
+    assert query["priorities"] == ["24224"] and query["comparison"] == [result["comparison"]]
+    if output:
+        panel.screenshot(path=output / "catan-opening-focus.png", animations="disabled")
+    page.get_by_role("button", name="Share", exact=True).click()
+    expect(page.get_by_label("Board link")).to_have_value(focused)
+    page.get_by_role("button", name="Close", exact=True).click()
+    page.get_by_role("button", name="Save", exact=True).click()
+    page.get_by_role("button", name="Previous board").click()
+    expect(page).to_have_url(edited)
+    ready(page, gold=4)
+    assert page.locator(".land-cell title").all_text_contents() == original
+    expect(page.locator("#edit-history-list li")).to_have_count(1)
+    page.reload()
+    ready(page, gold=4)
+    page.get_by_role("button", name="My boards").click()
+    page.locator("#saved-boards").get_by_role("button", name=f"Open board {result['seed']}", exact=True).click()
+    expect(page).to_have_url(focused)
+    ready(page, gold=4)
+    assert page.locator(".land-cell title").all_text_contents() == changed
+    if not panel.evaluate("(el) => el.open"):
+        page.get_by_text("Starting resource balance", exact=True).click()
+    expect(panel.get_by_role("slider", name="Wool", exact=True)).to_have_value("2")
+    desktop.close()
+
+    phone = browser.new_context(viewport={"width": 390, "height": 844}, is_mobile=True, has_touch=True)
+    page = phone.new_page()
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.goto(focused)
+    ready(page, gold=4)
+    panel = page.locator("#focus-panel")
+    expect(panel.get_by_role("slider", name="Lumber", exact=True)).to_have_value("2")
+    panel.get_by_role("slider", name="Grain", exact=True).press("Home")
+    expect(panel.locator("#focus-preview")).to_contain_text("Large priority differences")
+    assert page.evaluate("document.documentElement.scrollWidth === innerWidth"), "Mobile priorities overflow"
+    panel.get_by_role("button", name="Set all even", exact=True).tap()
+    expect(panel.get_by_role("slider", name="Lumber", exact=True)).to_have_value("0")
+    phone.close()
+
+
 def run(channel, output):
     server = create_server(app, host="127.0.0.1", port=0)
     worker = Thread(target=server.run, daemon=True)
@@ -278,6 +360,9 @@ def run(channel, output):
             exercise_editor(browser, url, output, errors)
             exercise_extra_harbor(
                 browser, base_url + f"?players=6&board=2187474135&v={GENERATOR_VERSION}&gold=4", errors,
+            )
+            exercise_opening_focus(
+                browser, base_url + f"?players=6&board=2187474135&v={GENERATOR_VERSION}&gold=4", output, errors,
             )
 
             phone = browser.new_context(viewport={"width": 390, "height": 844}, is_mobile=True, has_touch=True)
