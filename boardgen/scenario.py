@@ -8,9 +8,12 @@ Coord: TypeAlias = tuple[int, int]
 Vertex: TypeAlias = tuple[int, int]
 
 SCENARIO = "center-island"
-GENERATOR_VERSION = 2
 LEGACY_VERSION = 1
-SUPPORTED_VERSIONS = (LEGACY_VERSION, GENERATOR_VERSION)
+HARBOR_COVERAGE_VERSION = 3
+SPACED_HARBORS_VERSION = 4
+ACCESSIBLE_HARBORS_VERSION = 5
+GENERATOR_VERSION = ACCESSIBLE_HARBORS_VERSION
+SUPPORTED_VERSIONS = (LEGACY_VERSION, 2, HARBOR_COVERAGE_VERSION, SPACED_HARBORS_VERSION, ACCESSIBLE_HARBORS_VERSION)
 DEFAULT_GOLD = 3
 GOLD_COUNTS = (2, 3, 4)
 BOARD_ROWS = 9
@@ -36,6 +39,11 @@ MAIN_TOKENS = Counter(dict(zip(TOKENS, (1, 2, 2, 2, 3, 2, 2, 2, 2, 1))))
 OUTER_TOKENS = Counter(dict(zip(TOKENS, (1, 2, 2, 3, 1, 2, 3, 2, 2, 1))))
 HARBOR_INVENTORY = Counter({"generic": 4, **dict.fromkeys(BASICS, 1)})
 GOLD_SWAP_TOKEN = 11
+
+
+def harbor_inventory(version: int) -> Counter:
+    extra = 2 if version >= SPACED_HARBORS_VERSION else 0
+    return HARBOR_INVENTORY + Counter(generic=extra)
 
 
 def outer_inventory(gold: int, version: int) -> tuple[Counter, Counter]:
@@ -82,6 +90,7 @@ VERTICES = {cell: corners(cell) for cell in BOARD}
 BUFFER = {neighbor for cell in MAIN for neighbor in NEIGHBORS[cell]}
 OUTER_CELLS = tuple(cell for cell in BOARD if cell not in BUFFER | MAIN_SET | FRAME_SEA)
 ROW_COLUMNS = {cell: (x - abs(4 - y)) // 2 + 1 for cell in BOARD for x, y in (cell,)}
+CELL_NAMES = {cell: f"{chr(65 + cell[1])}{ROW_COLUMNS[cell]}" for cell in BOARD}
 
 HOUSE_RULES = (
     ("Start on the central island", "Place both your starting settlement and your starting city on the outlined central island."),
@@ -97,10 +106,14 @@ class Tile:
     number: int | None
     island: int | None
 
+    @property
+    def location(self) -> str:
+        return CELL_NAMES[self.cell]
+
     def to_dict(self) -> dict:
         x, y = self.cell
         return {
-            "x": x, "y": y, "location": f"{chr(65 + y)}{ROW_COLUMNS[self.cell]}",
+            "x": x, "y": y, "location": self.location,
             "terrain": self.terrain, "number": self.number, "island": self.island,
         }
 

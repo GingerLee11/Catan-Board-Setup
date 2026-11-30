@@ -1,25 +1,34 @@
 """Flask entry point for Catan Board Builder."""
 
 import secrets
+from functools import lru_cache
 
 from flask import Flask, jsonify, render_template, request, url_for
 
 from boardgen.balance import DRAFT_SAMPLES
+from boardgen.editing import EditError, edited_payload
 from boardgen.generator import MAX_SEED, GenerationError, generate_board
 from boardgen.scenario import (
     DEFAULT_GOLD, GENERATOR_VERSION, GOLD_COUNTS, HOUSE_RULES, LAND_INVENTORY, LEGACY_VERSION,
-    MAIN_TOKENS, OUTER_TOKENS, SEA_COUNT, SUPPORTED_VERSIONS, TERRAIN,
+    MAIN_TOKENS, OUTER_TOKENS, SEA_COUNT, SUPPORTED_VERSIONS, TERRAIN, harbor_inventory,
 )
 
 
 def create_app() -> Flask:
     app = Flask(__name__)
 
+    @lru_cache(maxsize=64)
+    def base_board(players, seed, gold, version):
+        # Swaps refer to the same generated board. Keep a small, disposable
+        # cache so the site doesn't regenerate it for every move.
+        return generate_board(players, seed, gold, version)
+
     @app.get("/")
     def index():
         return render_template("index.html", version=GENERATOR_VERSION, rules=HOUSE_RULES,
                                inventory={**LAND_INVENTORY, "sea": SEA_COUNT}, terrain_names=TERRAIN,
                                token_counts=sorted((MAIN_TOKENS + OUTER_TOKENS).items()),
+                               harbor_counts=harbor_inventory(GENERATOR_VERSION),
                                board_api=url_for("boards"), draft_samples=DRAFT_SAMPLES,
                                default_gold=DEFAULT_GOLD, gold_counts=GOLD_COUNTS)
 
@@ -43,6 +52,15 @@ def create_app() -> Flask:
                 raise ValueError("Original board links always use three gold tiles.")
             seed = _number("seed", None, MAX_SEED)
             avoid = _number("avoid", None, MAX_SEED)
+            layout = request.args.get("layout", "")
+            edits = request.args.get("edits", "")
+            layout_off = request.args.get("layout_off") == "1"
+            move = request.args.get("swap")
+            harbor = request.args.get("harbor")
+            toggle = request.args.get("toggle")
+            reset = request.args.get("reset") == "1"
+            if (layout or edits or move is not None or harbor is not None or toggle is not None or reset) and seed is None:
+                raise ValueError("An edited board needs its original board ID.")
         except ValueError as exc:
             return jsonify(error=str(exc)), 400
         if seed is None:
@@ -50,13 +68,16 @@ def create_app() -> Flask:
             if seed == avoid:
                 seed = (seed + 1) & MAX_SEED
         try:
-            board = generate_board(players, seed, gold, version)
+            board = base_board(players, seed, gold, version)
+            return jsonify(edited_payload(board, layout, edits, layout_off=layout_off,
+                                          move=move, harbor=harbor, toggle=toggle, reset=reset))
         except GenerationError as exc:
             return jsonify(error=str(exc)), 503
+        except EditError as exc:
+            return jsonify(error=str(exc)), 422
         except ValueError:
             app.logger.exception("Generated board failed validation")
             return jsonify(error="The board failed validation. Try another draw."), 500
-        return jsonify(board.to_dict())
 
     @app.after_request
     def response_headers(response):

@@ -30,18 +30,29 @@ Open [http://127.0.0.1:8000](http://127.0.0.1:8000). Leave the terminal running 
 2. Use **Terrain** to lay out the hexes and **Numbers** to place the tokens. Turn on coordinates to identify a hex by row and position, or use the zoom buttons on a phone. Tap a hex or harbor to see its details.
 3. Use **Full board** to place the suggested harbors. Try **Share** in a second tab on the same host, or **Print** for a landscape copy with house rules. A link from a local server works only on that computer, unless you host the app or serve it on your network.
 4. Select **Previous** to revisit an earlier draw or **Save** to keep a favorite. **My boards** lists saved boards and the last 25 distinct boards you opened or generated. This library persists in the same browser on the same site. Use **Share** if you want to move a board to another device or keep a copy outside the browser.
+5. Select **Edit board** to swap terrain or number tokens, or to move harbors. Swapping in one mode leaves the other pieces in place. The map also supports arrow keys and Enter or Space for land selection.
 
-For a repeatable example, open [board 1729 with three gold tiles](http://127.0.0.1:8000/?players=6&board=1729&v=2&gold=3). Links include the player count, seed, gold count, and generator version. Original version 1 links still open their exact layouts with the original rules.
+For a repeatable example, open [board 1729 with three gold tiles](http://127.0.0.1:8000/?players=6&board=1729&v=5&gold=3). Links include the player count, seed, gold count, and generator version. Older links still open their exact layouts with their original harbor rules.
 
 ### The scenario and balance rules
 
 - All 70-position charts have 19 numbered hexes on the main island and a total of seven tiles of each basic terrain. The five outer islands use 2, 3, or 4 gold tiles with 33, 32, or 31 water positions respectively. Relative to three gold, two gold uses one fewer 11 token and four gold uses one extra 11. Gold never receives a 2 or 12 token on a new draw. The **Piece checklist** reflects the specific board.
-- Nine suggested harbors are included. Six face the central island, and three face different outer islands. The suggestions use four general 3:1 harbors and one 2:1 harbor for each basic resource. A 2:1 harbor cannot sit on a matching terrain tile on a new draw. Robber, pirate, turn order, and other pieces follow your usual tabletop rules.
+- Each new draw has 11 harbors. Six cover the six directions around the central island, and each outer island gets one. Harbors on the same island do not sit on neighboring coast or water hexes. Harbors on different islands can be closer, though the generator prefers more space when it can. It first looks for a dock corner that touches two productive land tiles and prefers hosts without a 6 or 8. Among comparable choices it favors fewer pips on the host and at the two dock corners. There are six general 3:1 harbors and one 2:1 harbor for each basic resource, and a 2:1 harbor cannot sit on matching terrain. Robber, pirate, turn order, and other pieces follow your usual tabletop rules.
 - Both starting pieces go on the central island. Cities are safe from the first barbarian attack. The first time **each player** settles **each outer island**, that player gets +2 VP on top of normal building points, even if another player settled there earlier.
 - Opening balance runs 16 modeled drafts with the spacing rule and reverse-order city placement. It looks at the lower end of starts, combining the chance of any productive roll, resource variety, and the gap between seats. Two tiles with the same number count once for the chance of a productive roll. This is an estimate, not a promise about dice.
 - Whole-board production adds dice pips for each basic resource, across every island. Gold is left out of the basic totals because it is flexible. The generator tries multiple valid draws under a bounded search and prioritizes opening quality. It requires enough opening coverage and variety and caps the difference between the highest and lowest basic-resource totals at eight pips.
 
-This is a setup tool for one family scenario. Other scenarios and editing tiles or tokens with live balance feedback are not in this MVP.
+### Editing and sharing
+
+**Swap terrain** moves only terrain. **Swap tokens** moves only number tokens. Pick any two land hexes, even on different islands. Island shapes and the total pieces stay fixed. In **Move harbors**, choose a harbor and then a coast edge facing a water hex shown on the map. You can use the map markers or the dropdowns. Moving into an occupied water hex swaps the two harbor locations.
+
+Setup recommendations don't block edits. The editor shows balance changes and flags tradeoffs such as adjacent red tokens, a 2 or 12 on gold, or a 2:1 harbor that matches its coastal terrain. On new boards it also flags missing or clustered harbors, harbors without a two-tile settlement corner, and harbors hosted by a 6 or 8. Moves that don't fit the physical map, such as moving a harbor onto an inland edge, aren't applied.
+
+**Edit history** shows every edit below the map. Undo or restore any entry independently. Later edits replay in order on the remaining layout. **Reset to original** turns off all edits but keeps them in the history so you can restore them individually. The top **Undo** button undoes the latest active edit.
+
+**Save** and **Share** preserve the layout and its history without changing the original. Earlier links still open, and older edited links that only stored the final layout appear as a single imported entry. No server-side account or storage is needed.
+
+This is a setup tool for one family scenario. It does not play the game or manage moves after setup.
 
 ## Host it for other players
 

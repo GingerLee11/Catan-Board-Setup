@@ -3,13 +3,27 @@ export const LIBRARY_KEY = "catan-board-builder.library.v1";
 const RECENT_LIMIT = 25;
 
 export function boardReference(board) {
-  return { players: board.players, seed: board.seed, version: board.version, gold: board.gold ?? 3 };
+  const ref = { players: board.players, seed: board.seed, version: board.version, gold: board.gold ?? 3 };
+  if (board.layout) {
+    ref.layout = board.layout;
+    if (board.layout_off) ref.layout_off = true;
+  }
+  if (board.edits) ref.edits = board.edits;
+  return ref;
 }
 
 export function boardKey(board) {
   if (!board) return "";
   const { players, seed, version, gold } = boardReference(board);
-  return [version, players, gold, seed].join(":");
+  return [version, players, gold, seed, board.layout ?? "", board.layout_off ? "off" : "", board.edits ?? ""].join(":");
+}
+
+export function layoutTag(board) {
+  if (!board.layout && !board.edits) return "";
+  // A short display tag, never used as the key for restoring a layout.
+  let hash = 0;
+  for (const char of boardKey(board)) hash = (Math.imul(hash, 31) + char.charCodeAt(0)) >>> 0;
+  return "History " + hash.toString(36).toUpperCase().padStart(5, "0").slice(-5);
 }
 
 function clean(entries) {
@@ -21,6 +35,12 @@ function clean(entries) {
         || !Number.isInteger(value.seed) || value.seed < 0 || value.seed > 0xffffffff
         || !Number.isInteger(value.version) || value.version < 1 || value.version > 9999
         || (value.version === 1 && value.gold !== 3)) continue;
+    if (value.layout !== undefined && (typeof value.layout !== "string"
+        || (value.layout && (value.layout.length !== 1 + 2 * (35 + value.gold)
+          || !/^1(?:[bwogsx][2345689abc]){37,39}$/.test(value.layout))))) continue;
+    if (value.edits !== undefined && (typeof value.edits !== "string" || value.edits.length > 2560
+        || !/^(?:[tnTN][0-9]{4}|[hH][0-9a-z][0-9]{3})*$/.test(value.edits))) continue;
+    if (value.layout_off !== undefined && typeof value.layout_off !== "boolean") continue;
     const key = boardKey(value);
     if (found.has(key)) continue;
     found.add(key);

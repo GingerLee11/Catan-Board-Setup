@@ -5,10 +5,15 @@ from dataclasses import dataclass
 from random import Random
 
 from .balance import Balance, score_board, score_production
+from .harbors import (
+    central_sector, harbor_access_cost, harbors_too_close, separate_specialties,
+    suggest_harbors, suggest_spaced_harbors,
+)
 from .scenario import (
-    BOARD, BOARD_SET, DEFAULT_GOLD, GENERATOR_VERSION, HARBOR_INVENTORY, LEGACY_VERSION, MAIN,
-    MAIN_INVENTORY, MAIN_SET, MAIN_TOKENS, NEIGHBORS, OUTER_CELLS, PIPS, SCENARIO,
-    VERTICES, Coord, Harbor, Tile, outer_inventory,
+    ACCESSIBLE_HARBORS_VERSION, BOARD, BOARD_SET, CELL_NAMES, DEFAULT_GOLD, GENERATOR_VERSION, HARBOR_COVERAGE_VERSION,
+    HARBOR_INVENTORY, LEGACY_VERSION, MAIN,
+    MAIN_INVENTORY, MAIN_SET, MAIN_TOKENS, NEIGHBORS, OUTER_CELLS, PIPS, SCENARIO, SPACED_HARBORS_VERSION,
+    VERTICES, Coord, Harbor, Tile, harbor_inventory, outer_inventory,
 )
 
 MAX_SEED = 2**32 - 1
@@ -165,8 +170,9 @@ def _harbor_edges(cells, land):
             if sea in BOARD_SET and sea not in land]
 
 
-def _suggest_harbors(components: tuple[tuple[Coord, ...], ...], rng: Random,
-                     terrain: dict[Coord, str] | None) -> tuple[Harbor, ...]:
+def _original_harbors(components: tuple[tuple[Coord, ...], ...], rng: Random,
+                      terrain: dict[Coord, str] | None) -> tuple[Harbor, ...]:
+    """Retain original randomness and harbor order for older saved links."""
     land = MAIN_SET | {cell for component in components for cell in component}
     main_coast = _harbor_edges(MAIN, land)
     other_coasts = [_harbor_edges(part, land) for part in components]
@@ -192,23 +198,37 @@ def _suggest_harbors(components: tuple[tuple[Coord, ...], ...], rng: Random,
         if add_from(main_coast, 6) and all(add_from(coast, 1) for coast in rng.sample(other_coasts, 3)):
             types = list(HARBOR_INVENTORY.elements())
             rng.shuffle(types)
-            if terrain is None or _separate_specialties(types, [terrain[cell] for cell, _ in chosen]):
+            if terrain is None or separate_specialties(types, [terrain[cell] for cell, _ in chosen]):
                 return tuple(Harbor(cell, edge, kind) for (cell, edge), kind in zip(chosen, types))
     return ()
 
 
-def _separate_specialties(types: list[str], coasts: list[str]) -> bool:
-    """Swap matching types without introducing another match."""
-    for i, coast in enumerate(coasts):
-        if types[i] != coast:
-            continue
-        for j, other in enumerate(coasts):
-            if types[j] != coast and types[i] != other:
-                types[i], types[j] = types[j], types[i]
-                break
-        else:
-            return False
-    return True
+def tile_warnings(tiles: tuple[Tile, ...], *, strict: bool = True):
+    """Evaluate tile placement rules without changing the board."""
+    land = {tile.cell: tile for tile in tiles if tile.terrain != "sea"}
+    if strict:
+        for tile in land.values():
+            if tile.terrain == "gold" and tile.number in RARE:
+                yield f"Gold at {tile.location} has a {tile.number} token and will rarely produce."
+    for cell, tile in land.items():
+        for neighbor in NEIGHBORS[cell]:
+            if neighbor not in land or (neighbor[1], neighbor[0]) <= (cell[1], cell[0]):
+                continue
+            other = land[neighbor]
+            pair = f"{tile.location} and {other.location}"
+            if tile.terrain == other.terrain:
+                yield f"{pair} put matching terrain side by side."
+            if tile.number == other.number:
+                yield f"{pair} put matching numbers side by side."
+            elif tile.number in RED and other.number in RED:
+                yield f"{pair} put red 6/8 tokens side by side."
+            elif tile.number in RARE and other.number in RARE:
+                yield f"{pair} put rare 2/12 tokens side by side."
+    for group in _make_groups(tuple(land)):
+        total = sum(PIPS[land[c].number] for c in group)
+        if not 4 <= total <= 12:
+            names = ", ".join(CELL_NAMES[c] for c in group)
+            yield f"The corner shared by {names} has {total} pips, outside the recommended 4–12."
 
 
 def validate(tiles: tuple[Tile, ...], harbors: tuple[Harbor, ...], gold: int = DEFAULT_GOLD,
@@ -235,21 +255,12 @@ def validate(tiles: tuple[Tile, ...], harbors: tuple[Harbor, ...], gold: int = D
     if (Counter(by_cell[cell].number for cell in MAIN) != MAIN_TOKENS
             or Counter(by_cell[cell].number for cell in land - MAIN_SET) != outer_tokens):
         raise ValueError("The number tokens do not match the island inventories.")
-    if strict and any(t.terrain == "gold" and t.number in RARE for t in tiles):
-        raise ValueError("Gold cannot have a 2 or 12 token.")
     if any(by_cell[c].number is not None or by_cell[c].island is not None for c in BOARD_SET - land):
         raise ValueError("Water cannot have a number token or island designation.")
-    for cell in land:
-        tile = by_cell[cell]
-        for neighbor in NEIGHBORS[cell]:
-            if neighbor in land:
-                other = by_cell[neighbor]
-                if tile.terrain == other.terrain or _conflict(tile.number, other.number):
-                    raise ValueError("An adjacent land pair breaks a placement rule.")
-    if any(not 4 <= sum(PIPS[by_cell[c].number] for c in group) <= 12
-           for group in _make_groups(tuple(cell for cell in BOARD if cell in land))):
-        raise ValueError("A three-land corner falls outside the pip limits.")
-    if Counter(h.kind for h in harbors) != HARBOR_INVENTORY:
+    warning = next(tile_warnings(tiles, strict=strict), None)
+    if warning:
+        raise ValueError(warning)
+    if Counter(h.kind for h in harbors) != harbor_inventory(version):
         raise ValueError("The harbor suggestions are incomplete.")
     used_vertices, used_water = set(), set()
     outer_ports = set()
@@ -257,7 +268,7 @@ def validate(tiles: tuple[Tile, ...], harbors: tuple[Harbor, ...], gold: int = D
         if harbor.cell not in land or not 0 <= harbor.edge < 6:
             raise ValueError("A harbor is not attached to land.")
         if strict and harbor.kind == by_cell[harbor.cell].terrain:
-            raise ValueError("A 2:1 harbor cannot match its coastal terrain.")
+            raise ValueError(f"A 2:1 harbor cannot match its coastal terrain ({CELL_NAMES[harbor.cell]}).")
         sea = NEIGHBORS[harbor.cell][harbor.edge]
         if sea not in BOARD_SET or sea in land or sea in used_water:
             raise ValueError("Each harbor must have an unobstructed, separate water hex.")
@@ -268,8 +279,20 @@ def validate(tiles: tuple[Tile, ...], harbors: tuple[Harbor, ...], gold: int = D
         used_water.add(sea)
         if by_cell[harbor.cell].island != 0:
             outer_ports.add(by_cell[harbor.cell].island)
-    if sum(h.cell in MAIN_SET for h in harbors) != 6 or len(outer_ports) != 3:
+    if version >= HARBOR_COVERAGE_VERSION:
+        served = {by_cell[harbor.cell].island for harbor in harbors}
+        if served != {tile.island for tile in tiles if tile.island is not None}:
+            raise ValueError("Every island needs a harbor.")
+    elif sum(h.cell in MAIN_SET for h in harbors) != 6 or len(outer_ports) != 3:
         raise ValueError("Use six central harbors and three distinct outer harbors.")
+    if version >= SPACED_HARBORS_VERSION:
+        central = {central_sector(h.cell, h.edge) for h in harbors if h.cell in MAIN_SET}
+        if central != set(range(6)):
+            raise ValueError("The central island needs a harbor in each direction.")
+        for i, a in enumerate(harbors):
+            if any(by_cell[a.cell].island == by_cell[b.cell].island and harbors_too_close(a, b)
+                   for b in harbors[i + 1:]):
+                raise ValueError("Keep at least one hex of space between harbors on the same island.")
 
 
 def generate_board(players: int, seed: int, gold: int = DEFAULT_GOLD,
@@ -280,10 +303,13 @@ def generate_board(players: int, seed: int, gold: int = DEFAULT_GOLD,
         raise ValueError("The seed must be a 32-bit unsigned integer.")
     outer_terrain, outer_tokens = outer_inventory(gold, version)
     strict = version != LEGACY_VERSION
+    prefer_access = version >= ACCESSIBLE_HARBORS_VERSION
     rng = Random(seed)
     best = None
+    best_rank = None
     for attempt in range(2 * CANDIDATES):
-        if attempt >= CANDIDATES and best is not None:
+        satisfactory = best_rank is not None and (not prefer_access or best_rank[:2] == (0, 0))
+        if attempt >= CANDIDATES and satisfactory:
             break
         components = _walk_outer(rng, outer_terrain.total())
         if components is None:
@@ -307,11 +333,26 @@ def generate_board(players: int, seed: int, gold: int = DEFAULT_GOLD,
                 or balance.opening.low_resources < MIN_OPENING_RESOURCES
                 or balance.production.spread > MAX_PRODUCTION_SPREAD):
             continue
-        harbors = _suggest_harbors(components, rng, terrain if strict else None)
+        if version >= HARBOR_COVERAGE_VERSION:
+            if satisfactory and balance.rank <= best.balance.rank:
+                continue
+            if version >= SPACED_HARBORS_VERSION:
+                harbors = suggest_spaced_harbors(tiles, rng, prefer_access=prefer_access)
+            else:
+                harbors = suggest_harbors(tiles, rng)
+        else:
+            harbors = _original_harbors(components, rng, terrain if strict else None)
         if not harbors:
             continue
-        if best is None or balance.rank > best.balance.rank:
+        # Keep the original opening and production minimums. Within those
+        # boards, prefer a full set of accessible, non-red harbors.
+        rank = balance.rank
+        if prefer_access:
+            isolated, red = harbor_access_cost(tiles, harbors)
+            rank = (-isolated, -red, *rank)
+        if best_rank is None or rank > best_rank:
             best = Board(players, seed, tiles, harbors, balance, gold, version)
+            best_rank = rank
 
     if best is None:
         raise GenerationError("No valid board in this draw. Try New board to get another draw.")

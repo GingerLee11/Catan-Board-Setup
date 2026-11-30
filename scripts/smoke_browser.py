@@ -1,10 +1,12 @@
 """Optional browser smoke test. Install Playwright separately from app dependencies."""
 
 import argparse
+from collections import Counter
 import re
 import sys
 from pathlib import Path
 from threading import Thread
+from urllib.parse import parse_qs, urlsplit
 
 from playwright.sync_api import expect, sync_playwright
 from waitress import create_server
@@ -12,6 +14,7 @@ from waitress import create_server
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from app import app
+from boardgen.scenario import GENERATOR_VERSION, harbor_inventory
 
 
 def ready(page, gold=3):
@@ -19,7 +22,132 @@ def ready(page, gold=3):
     expect(page.locator("#chart")).to_have_attribute("aria-busy", "false")
     expect(page.locator("[data-cell]")).to_have_count(70)
     expect(page.locator(".tile-token")).to_have_count(35 + gold)
-    expect(page.locator(".harbor")).to_have_count(9)
+    version = int(parse_qs(urlsplit(page.url).query).get("v", [GENERATOR_VERSION])[0])
+    expected = harbor_inventory(version).total()
+    expect(page.locator(".harbor")).to_have_count(expected)
+    expect(page.locator("#harbor-total")).to_have_text(str(expected))
+
+
+def exercise_editor(browser, url, output, errors):
+    desktop = browser.new_context(viewport={"width": 1440, "height": 1000})
+    page = desktop.new_page()
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.goto(url)
+    ready(page)
+    original = page.locator(".land-cell title").all_text_contents()
+    original_harbors = page.locator(".harbor title").all_text_contents()
+    page.get_by_role("button", name="Save", exact=True).click()
+    page.get_by_role("button", name="Edit board").click()
+    expect(page.locator("#board-editor")).to_be_visible()
+
+    def tap_cell(location):
+        page.locator(f"#cell-{location} .tile-ground").click()
+
+    # Keyboard selection follows row order and supports both picks.
+    page.locator("#cell-A1").focus()
+    page.keyboard.press("Enter")
+    expect(page.locator("#cell-A1")).to_have_attribute("aria-pressed", "true")
+    page.keyboard.press("ArrowRight")
+    expect(page.locator("#cell-A2")).to_be_focused()
+    page.keyboard.press("Space")
+    expect(page.locator("#edit-feedback")).to_have_text("Swapped terrain at A1 and A2.")
+    expect(page.locator("#edit-deltas")).to_contain_text("Production gap −1 pip")
+    assert page.url != url and "edits=" in page.url
+    page.get_by_role("button", name="Undo", exact=True).click()
+    expect(page.locator("#edit-feedback")).to_have_text("Edit undone. Later edits were replayed.")
+    assert page.locator(".land-cell title").all_text_contents() == original
+
+    page.get_by_role("button", name="Swap tokens").click()
+    tap_cell("A4")
+    tap_cell("A5")
+    expect(page.locator("#edit-feedback")).to_contain_text("Swapped tokens at A4 and A5.")
+    expect(page.locator("#setup-warning-list")).to_contain_text("red 6/8 tokens side by side")
+    assert page.locator(".land-cell title").all_text_contents() != original
+
+    page.get_by_role("button", name="Move harbors").click()
+    port = page.locator("[data-port-index='0']")
+    port.locator(".harbor-badge").click()
+    target = page.locator("[data-harbor-target='A4,2'] .target-hit")
+    expect(target).to_be_visible()
+    if output:
+        page.locator(".map-card").screenshot(path=output / "catan-harbor-editor.png", animations="disabled")
+    target.click()
+    expect(port).to_have_attribute("data-port", "A4 · 2:1 grain harbor")
+    expect(page.locator("#setup-warning-list")).to_contain_text("matches its coastal terrain")
+
+    expect(page.locator("#edit-history-list li")).to_have_count(3)
+    page.get_by_role("button", name="Undo edit 2", exact=True).click()
+    expect(page.get_by_role("button", name="Restore edit 2", exact=True)).to_be_visible()
+    expect(page.locator("#setup-warning-list")).not_to_contain_text("red 6/8 tokens side by side")
+    expect(port).to_have_attribute("data-port", "A4 · 2:1 grain harbor")
+    assert page.locator(".land-cell title").all_text_contents() == original
+    page.get_by_role("button", name="Restore edit 1", exact=True).click()
+    expect(page.locator("#cell-A1 title")).to_have_text("A1 · Brick · 9")
+    changed_url = page.url
+    edited_tiles = page.locator(".land-cell title").all_text_contents()
+    edited_harbors = page.locator(".harbor title").all_text_contents()
+    if output:
+        page.locator(".map-card").screenshot(path=output / "catan-editor.png", animations="disabled")
+    page.get_by_role("button", name="Save", exact=True).click()
+    page.get_by_role("button", name="Share", exact=True).click()
+    expect(page.get_by_label("Board link")).to_have_value(changed_url)
+    page.get_by_role("button", name="Close", exact=True).click()
+    page.get_by_role("button", name="Reset to original").click()
+    expect(page.locator("#board-id")).to_contain_text("Original layout")
+    expect(page.locator("#edit-history-list li[data-active=false]")).to_have_count(3)
+    expect(page.locator("#setup-warnings")).to_be_hidden()
+    assert page.locator(".land-cell title").all_text_contents() == original
+    assert page.locator(".harbor title").all_text_contents() == original_harbors
+    page.get_by_role("button", name="Done", exact=True).click()
+    expect(page.locator("#board-editor")).to_be_hidden()
+    page.get_by_role("button", name="Previous board").click()
+    expect(page).to_have_url(url)
+    ready(page)
+    assert page.locator(".land-cell title").all_text_contents() == original
+
+    page.reload()
+    ready(page)
+    page.get_by_role("button", name="My boards").click()
+    expect(page.locator("#saved-boards li")).to_have_count(2)
+    page.locator("#saved-boards").get_by_role("button", name=re.compile(r"Open board 1729 \(History")).click()
+    expect(page).to_have_url(changed_url)
+    ready(page)
+    assert page.locator(".land-cell title").all_text_contents() == edited_tiles
+    assert page.locator(".harbor title").all_text_contents() == edited_harbors
+    expect(page.get_by_role("button", name="Restore edit 2", exact=True)).to_be_visible()
+    page.get_by_role("button", name="Edit board").click()
+    expect(page.locator("#edit-comparison")).to_have_text("Compared with the generated board")
+    expect(page.get_by_role("button", name="Undo", exact=True)).to_be_enabled()
+    desktop.close()
+
+
+def exercise_extra_harbor(browser, url, errors):
+    context = browser.new_context()
+    page = context.new_page()
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.goto(url)
+    ready(page, gold=4)
+    expect(page.locator("#generic-harbor-total")).to_have_text("6")
+    page.get_by_role("button", name="Edit board").click()
+    page.get_by_role("button", name="Move harbors").click()
+    page.get_by_label("Harbor", exact=True).select_option("10")
+    destination = page.get_by_label("Coastal edge", exact=True)
+    destination.select_option(index=1)
+    coast = destination.input_value().split(",")[0]
+    page.get_by_role("button", name="Move", exact=True).click()
+    expect(page.locator("#edit-history-list li")).to_have_count(1)
+    assert "edits=ha" in page.url
+    expect(page.locator("[data-port-index='10']")).to_have_attribute("data-port", re.compile(r"^" + coast + " ·"))
+    edited = page.url
+    page.get_by_role("button", name="Save", exact=True).click()
+    page.goto(url)
+    ready(page, gold=4)
+    page.get_by_role("button", name="My boards").click()
+    page.locator("#saved-boards").get_by_role("button", name=re.compile(r"Open board \d+ \(History")).click()
+    expect(page).to_have_url(edited)
+    ready(page, gold=4)
+    expect(page.locator("[data-port-index='10']")).to_have_attribute("data-port", re.compile(r"^" + coast + " ·"))
+    context.close()
 
 
 def run(channel, output):
@@ -78,14 +206,23 @@ def run(channel, output):
             expect(opener).to_have_url(legacy_url)
             expect(opener.locator("#legacy-board")).to_be_visible()
             expect(opener.locator("#cell-A6 title")).to_contain_text("Gold · 12")
+            expect(opener.get_by_role("button", name="Edit board")).to_be_enabled()
             opener.close()
 
             original_tiles = page.locator(".land-cell title").all_text_contents()
             page.get_by_role("button", name="Save", exact=True).click()
             expect(page.locator("#save")).to_have_attribute("aria-pressed", "true")
-            page.get_by_role("button", name="New board", exact=True).click()
+            with page.expect_response(lambda response: "/api/boards?" in response.url) as fresh:
+                page.get_by_role("button", name="New board", exact=True).click()
             expect(page).not_to_have_url(url)
             ready(page)
+            data = fresh.value.json()
+            assert data["version"] == GENERATOR_VERSION
+            islands = {(tile["x"], tile["y"]): tile["island"] for tile in data["tiles"]}
+            assert Counter(islands[port["x"], port["y"]] for port in data["harbors"]) == {0: 6, 1: 1, 2: 1, 3: 1, 4: 1, 5: 1}
+            expect(page.locator("#legacy-board")).to_be_hidden()
+            if output:
+                page.locator(".map-card").screenshot(path=output / "catan-harbor-coverage.png", animations="disabled")
             latest = page.url
             assert original_tiles != page.locator(".land-cell title").all_text_contents()
             page.get_by_role("button", name="Previous board").click()
@@ -138,6 +275,11 @@ def run(channel, output):
             expect(page.locator("#board-id")).to_contain_text("6 players")
             ready(page, gold=4)
 
+            exercise_editor(browser, url, output, errors)
+            exercise_extra_harbor(
+                browser, base_url + f"?players=6&board=2187474135&v={GENERATOR_VERSION}&gold=4", errors,
+            )
+
             phone = browser.new_context(viewport={"width": 390, "height": 844}, is_mobile=True, has_touch=True)
             mobile = phone.new_page()
             mobile.on("pageerror", lambda error: errors.append(str(error)))
@@ -154,6 +296,18 @@ def run(channel, output):
             mobile.get_by_role("button", name="My boards").tap()
             expect(mobile.get_by_role("dialog", name="My boards")).to_be_visible()
             mobile.get_by_role("button", name="Close", exact=True).tap()
+            mobile.get_by_role("button", name="Edit board").tap()
+            mobile.locator("#cell-A1 .tile-ground").tap()
+            mobile.locator("#cell-A2 .tile-ground").tap()
+            expect(mobile.locator("#edit-feedback")).to_have_text("Swapped terrain at A1 and A2.")
+            assert mobile.evaluate("document.documentElement.scrollWidth === innerWidth"), "Mobile editor overflows"
+            mobile.get_by_role("button", name="Undo", exact=True).tap()
+            expect(mobile.locator("#board-id")).to_contain_text("Original layout")
+            mobile.get_by_role("button", name="Move harbors").tap()
+            mobile.get_by_label("Harbor", exact=True).select_option("0")
+            mobile.get_by_label("Coastal edge", exact=True).select_option("A4,2")
+            mobile.get_by_role("button", name="Move", exact=True).tap()
+            expect(mobile.locator("[data-port-index='0']")).to_have_attribute("data-port", "A4 · 2:1 grain harbor")
             mobile.goto(url.replace("v=2", "v=999"))
             expect(mobile.get_by_role("alert")).to_contain_text("generator version")
             mobile.get_by_role("button", name="New board", exact=True).click()

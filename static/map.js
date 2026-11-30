@@ -5,6 +5,7 @@ const ROW = RADIUS * 1.5;
 const CORNERS = [[0, -RADIUS], [COLUMN, -RADIUS / 2], [COLUMN, RADIUS / 2],
   [0, RADIUS], [-COLUMN, RADIUS / 2], [-COLUMN, -RADIUS / 2]];
 const EDGE_STEPS = [[1, -1], [2, 0], [1, 1], [-1, 1], [-2, 0], [-1, -1]];
+const EDGE_NAMES = ["northeast", "east", "southeast", "southwest", "west", "northwest"];
 const HEX = CORNERS.map(([x, y]) => [x.toFixed(3), y].join(",")).join(" ");
 
 export const LABELS = {
@@ -118,7 +119,45 @@ function makeMainBorder(tiles, cells) {
   return outline;
 }
 
-function makeHarbor(port, cells) {
+export function harborName(port) {
+  return port.kind === "generic" ? "3:1 general harbor" : "2:1 " + LABELS[port.kind].toLowerCase() + " harbor";
+}
+
+const waterKey = (x, y, edge) => key(x + EDGE_STEPS[edge][0], y + EDGE_STEPS[edge][1]);
+
+export function coastalEdges(board, portIndex) {
+  const water = new Set(board.tiles.filter((tile) => tile.island === null).map((tile) => key(tile.x, tile.y)));
+  const occupied = new Map(board.harbors.map((port, i) => [waterKey(port.x, port.y, port.edge), i]));
+  const port = board.harbors[portIndex];
+  return board.tiles.flatMap((tile) => {
+    if (tile.island === null) return [];
+    return EDGE_NAMES.flatMap((direction, edge) => {
+      if (port.x === tile.x && port.y === tile.y && port.edge === edge) return [];
+      const sea = waterKey(tile.x, tile.y, edge);
+      if (!water.has(sea)) return [];
+      const other = occupied.get(sea);
+      const swap = other !== undefined && other !== portIndex ? board.harbors[other] : null;
+      const label = tile.location + " " + direction + " edge" + (swap ? " (swap with " + harborName(swap) + ")" : "");
+      return [{ tile, edge, label }];
+    });
+  });
+}
+
+export function drawHarborTargets(svg, edges) {
+  const layer = svg.querySelector("#harbor-targets");
+  layer.replaceChildren(...edges.map(({ tile, edge, label }) => {
+    const [a, b] = [CORNERS[edge], CORNERS[(edge + 1) % 6]];
+    const x = tile.x * COLUMN + (a[0] + b[0]) * .44;
+    const y = tile.y * ROW + (a[1] + b[1]) * .44;
+    const handle = svgEl("g", { class: "harbor-target", transform: translate(x, y),
+      "data-harbor-target": tile.location + "," + edge });
+    handle.append(svgEl("title", {}, label), svgEl("circle", { r: "8", class: "target-hit" }),
+      svgEl("circle", { r: "3.7", class: "target-dot" }));
+    return handle;
+  }));
+}
+
+function makeHarbor(port, cells, index) {
   const { x, y, kind, edge } = port;
   const [a, b] = [CORNERS[edge], CORNERS[(edge + 1) % 6]];
   const [mx, my] = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
@@ -126,8 +165,8 @@ function makeHarbor(port, cells) {
   const [bx, by] = [mx + 13 * mx / norm, my + 13 * my / norm];
   const width = kind === "generic" ? 23 : 34;
   const coast = cells.get(key(x, y)).location;
-  const label = kind === "generic" ? "3:1 general harbor" : "2:1 " + LABELS[kind].toLowerCase() + " harbor";
-  const group = svgEl("g", { "data-port": coast + " · " + label,
+  const label = harborName(port);
+  const group = svgEl("g", { "data-port": coast + " · " + label, "data-port-index": index,
     transform: translate(x * COLUMN, y * ROW), class: "harbor" });
   group.append(svgEl("title", {}, coast + " · " + label));
   for (const [vx, vy] of [a, b]) {
@@ -165,6 +204,7 @@ export function drawMap(svg, board) {
     makeChartMarks(),
     ...tiles.map(makeTile),
     makeMainBorder(tiles, cells),
-    ...board.harbors.map((port) => makeHarbor(port, cells)),
+    svgEl("g", { id: "harbor-targets", "aria-hidden": "true" }),
+    ...board.harbors.map((port, index) => makeHarbor(port, cells, index)),
   );
 }

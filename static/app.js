@@ -1,5 +1,6 @@
 import { drawMap, LABELS, pips } from "./map.js";
-import { BoardLibrary, LIBRARY_KEY, boardKey } from "./library.js";
+import { BoardEditor, setupNotes } from "./editor.js";
+import { BoardLibrary, LIBRARY_KEY, boardKey, layoutTag } from "./library.js";
 
 const byId = (id) => document.getElementById(id);
 const state = { board: null, busy: false, zoom: 0, request: 0 };
@@ -34,7 +35,9 @@ function pickGold(gold) {
 function fromURL() {
   const query = new URLSearchParams(location.search);
   return { players: query.get("players") ?? "6", seed: query.get("board"),
-    gold: query.get("gold") ?? defaultGold, v: query.get("v") ?? version };
+    gold: query.get("gold") ?? defaultGold, v: query.get("v") ?? version,
+    layout: query.get("layout") ?? "", layout_off: query.get("layout_off") === "1",
+    edits: query.get("edits") ?? "" };
 }
 
 function boardURL(board) {
@@ -42,24 +45,29 @@ function boardURL(board) {
   url.search = new URLSearchParams({
     players: board.players, board: board.seed, v: board.version,
     ...(board.version === 1 ? {} : { gold: board.gold }),
+    ...(board.layout ? { layout: board.layout } : {}),
+    ...(board.layout_off ? { layout_off: "1" } : {}),
+    ...(board.edits ? { edits: board.edits } : {}),
   }).toString();
   url.hash = "";
   return url;
 }
 
 function updateControls() {
-  byId("new-board").disabled = state.busy;
+  const busy = state.busy || Boolean(editor.pending);
+  byId("new-board").disabled = busy;
   byId("new-label").textContent = state.busy ? "Drawing…" : "New board";
-  choices.forEach((choice) => { choice.disabled = state.busy; });
-  goldInput.disabled = state.busy;
-  byId("previous").disabled = state.busy || !state.board || !library.previous(state.board);
-  byId("save").disabled = state.busy || !state.board;
+  choices.forEach((choice) => { choice.disabled = busy; });
+  goldInput.disabled = busy;
+  byId("previous").disabled = busy || !state.board || !previousBoard();
+  byId("save").disabled = busy || !state.board;
   const saved = Boolean(state.board && library.isSaved(state.board));
   byId("save").setAttribute("aria-pressed", String(saved));
   byId("save").title = saved ? "Remove from saved boards" : "Save to My boards";
   byId("save-label").textContent = saved ? "Saved" : "Save";
-  byId("share").disabled = !state.board || state.busy;
-  byId("print").disabled = !state.board || state.busy;
+  byId("share").disabled = !state.board || busy;
+  byId("print").disabled = !state.board || busy;
+  byId("edit-board").disabled = !state.board || busy;
   byId("zoom-out").disabled = !state.board || !state.zoom;
   byId("zoom-in").disabled = !state.board || state.zoom === levels.length - 1;
   byId("zoom-reset").disabled = !state.board || !state.zoom;
@@ -90,6 +98,8 @@ function paintInventory(board) {
     label.textContent = "×" + (numbers[label.dataset.tokenValue] ?? 0);
   }
   byId("number-total").textContent = tokenCount;
+  byId("harbor-total").textContent = board.harbors.length;
+  byId("generic-harbor-total").textContent = board.harbors.filter((port) => port.kind === "generic").length;
   byId("gold-checklist-note").textContent = {
     2: "Use two gold tiles and one fewer 11 token than in the three-gold setup.",
     3: "Leave one gold tile in the box.",
@@ -105,8 +115,16 @@ function showBoard(board) {
   countLabel.textContent = board.tiles.length + " hexes · " + new Set(
     board.tiles.filter((t) => t.island !== null).map((t) => t.island),
   ).size + " islands · " + board.gold + " gold";
-  byId("legacy-board").hidden = board.version !== 1;
+  byId("legacy-board").hidden = board.version >= Number(version);
   paintInventory(board);
+  const warnings = setupNotes(board);
+  byId("setup-warnings").hidden = !warnings.length;
+  byId("setup-warning-title").textContent = "Setup warnings (" + warnings.length + ")";
+  byId("setup-warning-list").replaceChildren(...warnings.map((note) => {
+    const li = document.createElement("li");
+    li.textContent = note;
+    return li;
+  }));
 
   const { opening, production } = board.balance;
   byId("opening-pct").textContent = opening.roll_percent;
@@ -118,7 +136,8 @@ function showBoard(board) {
   }
   byId("production-caption").textContent = production.spread
     + "-pip gap from highest to lowest. Gold is separate.";
-  byId("board-id").textContent = "Board " + board.seed + " · " + board.players + " players · " + board.gold + " gold";
+  byId("board-id").textContent = "Board " + board.seed + " · " + board.players + " players · " + board.gold + " gold"
+    + (layoutTag(board) ? " · " + layoutTag(board) : "") + (board.at_original ? " · Original layout" : "");
   pickPlayers(board.players);
   pickGold(board.gold);
   status.textContent = board.players + "-player board ready with " + board.gold + " gold tiles. Opening roll coverage "
@@ -132,7 +151,21 @@ function restoreChoices() {
   }
 }
 
-async function getBoard({ players, gold = defaultGold, seed = null, v = version, historyMode = "push" }) {
+function apiURL({ players, gold, seed, v, layout, layout_off: layoutOff, edits }) {
+  const target = new URL(boardAPI, location.href);
+  target.searchParams.set("players", players);
+  target.searchParams.set("gold", gold);
+  target.searchParams.set("v", v);
+  if (seed !== null) target.searchParams.set("seed", seed);
+  if (layout) target.searchParams.set("layout", layout);
+  if (layoutOff) target.searchParams.set("layout_off", "1");
+  if (edits) target.searchParams.set("edits", edits);
+  return target;
+}
+
+async function getBoard({ players, gold = defaultGold, seed = null, v = version, layout = "", layout_off = false,
+                          edits = "", historyMode = "push" }) {
+  if (editor.active) closeEditor();
   const request = ++state.request;
   const replaced = seed === null ? state.board : null;
   state.busy = true;
@@ -142,12 +175,8 @@ async function getBoard({ players, gold = defaultGold, seed = null, v = version,
   status.textContent = "Drawing a board.";
 
   try {
-    const target = new URL(boardAPI, location.href);
-    target.searchParams.set("players", players);
-    target.searchParams.set("v", v);
-    target.searchParams.set("gold", gold);
-    if (seed !== null) target.searchParams.set("seed", seed);
-    else if (state.board) target.searchParams.set("avoid", state.board.seed);
+    const target = apiURL({ players, gold, seed, v, layout, layout_off, edits });
+    if (seed === null && state.board) target.searchParams.set("avoid", state.board.seed);
     const response = await fetch(target, { headers: { Accept: "application/json" }, cache: "no-store" });
     const data = await response.json().catch(() => null);
     if (request !== state.request) return;
@@ -158,6 +187,7 @@ async function getBoard({ players, gold = defaultGold, seed = null, v = version,
     }
     showBoard(data);
     state.board = data;
+    editor.renderHistory();
     library.remember(data, replaced);
     if (libraryDialog.open) paintLibrary();
     if (historyMode !== "none") {
@@ -193,7 +223,12 @@ function openEntry(entry) {
   getBoard({ ...entry, v: entry.version });
 }
 
-byId("previous").addEventListener("click", () => openEntry(library.previous(state.board)));
+function previousBoard() {
+  if (editor.active && boardKey(editor.initial) !== boardKey(state.board)) return editor.initial;
+  return library.previous(state.board);
+}
+
+byId("previous").addEventListener("click", () => openEntry(previousBoard()));
 byId("save").addEventListener("click", () => {
   const saved = library.toggleSaved(state.board);
   updateControls();
@@ -220,7 +255,9 @@ function renderShelf(id, entries, saved) {
     title.textContent = "Board " + board.seed;
     const caption = document.createElement("span");
     caption.className = "library-item-caption";
-    caption.textContent = board.players + " players · " + board.gold + " gold" + (board.version === 1 ? " · Original rules" : "");
+    const history = layoutTag(board);
+    const badge = history || (board.version === 1 ? "Original rules" : "");
+    caption.textContent = board.players + " players · " + board.gold + " gold" + (badge ? " · " + badge : "");
     label.append(title, caption);
     const controls = document.createElement("div");
     controls.className = "library-item-controls";
@@ -230,7 +267,8 @@ function renderShelf(id, entries, saved) {
       openEntry(board);
     });
     open.disabled = isCurrent;
-    if (!isCurrent) open.setAttribute("aria-label", "Open board " + board.seed);
+    const variant = history ? " (" + history + ")" : "";
+    if (!isCurrent) open.setAttribute("aria-label", "Open board " + board.seed + variant);
     controls.append(open);
     if (saved) {
       const remove = libraryButton("Remove", () => {
@@ -239,7 +277,7 @@ function renderShelf(id, entries, saved) {
         updateControls();
         libraryDialog.querySelector("form button").focus();
       });
-      remove.setAttribute("aria-label", "Remove board " + board.seed + " from saved boards");
+      remove.setAttribute("aria-label", "Remove board " + board.seed + variant + " from saved boards");
       controls.append(remove);
     }
     li.append(label, controls);
@@ -270,11 +308,12 @@ window.addEventListener("storage", (event) => {
 });
 
 const layerControls = document.querySelectorAll(".layer");
+function setLayer(layer) {
+  chart.dataset.layer = layer;
+  for (const control of layerControls) control.setAttribute("aria-pressed", String(control.dataset.layer === layer));
+}
 for (const button of layerControls) {
-  button.addEventListener("click", () => {
-    chart.dataset.layer = button.dataset.layer;
-    for (const control of layerControls) control.setAttribute("aria-pressed", String(control === button));
-  });
+  button.addEventListener("click", () => setLayer(button.dataset.layer));
 }
 byId("coordinates").addEventListener("change", (event) => {
   chart.dataset.coordinates = String(event.target.checked);
@@ -299,6 +338,10 @@ byId("zoom-reset").addEventListener("click", () => setZoom(0));
 svg.addEventListener("click", (event) => {
   if (!state.board) return;
   svg.querySelector(".selected")?.classList.remove("selected");
+  if (editor.active) {
+    editor.onMapClick(event);
+    return;
+  }
   const port = event.target.closest("[data-port]");
   if (port) {
     byId("tile-info").textContent = port.dataset.port;
@@ -338,6 +381,58 @@ byId("copy-link").addEventListener("click", async () => {
   }
 });
 byId("print").addEventListener("click", () => window.print());
+
+async function requestEdit(board, command, signal) {
+  const target = apiURL({ ...board, v: board.version });
+  for (const [key, value] of Object.entries(command)) target.searchParams.set(key, value);
+  let response;
+  try {
+    response = await fetch(target, { headers: { Accept: "application/json" }, cache: "no-store", signal });
+  } catch {
+    throw new Error("Could not apply that edit. Your board is unchanged. Try again.");
+  }
+  const data = await response.json().catch(() => null);
+  if (!response.ok || !data?.tiles) {
+    throw new Error(data?.error ?? "Could not apply that edit. Your board is unchanged.");
+  }
+  return data;
+}
+
+let setupLayer = "all";
+const editor = new BoardEditor({
+  map: svg, chart, getBoard: () => state.board, submit: requestEdit,
+  apply(board) {
+    state.board = board;
+    showBoard(board);
+    history.replaceState(null, "", boardURL(board));
+  },
+  start: beginEditor,
+  done: () => closeEditor(true),
+  update: updateControls,
+});
+
+function closeEditor(returnFocus = false) {
+  if (!editor.active) return;
+  const initial = editor.close();
+  if (boardKey(state.board) !== boardKey(initial)) library.remember(state.board, initial);
+  setLayer(setupLayer);
+  if (libraryDialog.open) paintLibrary();
+  updateControls();
+  if (returnFocus) byId("edit-board").focus();
+}
+
+function beginEditor() {
+  if (editor.active || state.busy || !state.board) return;
+  setupLayer = chart.dataset.layer;
+  setLayer("all");
+  svg.querySelector(".selected")?.classList.remove("selected");
+  editor.open(state.board);
+}
+
+byId("edit-board").addEventListener("click", () => {
+  if (editor.active) closeEditor(true);
+  else beginEditor();
+});
 
 const link = fromURL();
 if (["5", "6"].includes(link.players)) pickPlayers(link.players);

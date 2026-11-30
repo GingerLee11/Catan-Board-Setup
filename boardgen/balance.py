@@ -96,7 +96,9 @@ def score_board(tiles: tuple[Tile, ...], players: int, drafts: int = DRAFT_SAMPL
         for cell in cells:
             tile = by_cell[cell]
             rolls |= NUMBER_BITS[tile.number]
-            resources |= RESOURCE_BITS[tile.terrain]
+            # An edited board can have gold on the central island. Its token
+            # counts for roll coverage, but gold isn't a fixed basic resource.
+            resources |= RESOURCE_BITS.get(tile.terrain, 0)
             pips += PIPS[tile.number]
         sites.append((rolls, resources, pips))
 

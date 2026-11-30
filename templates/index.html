@@ -83,15 +83,48 @@
             </button>
           </div>
         </div>
-        <p id="legacy-board" class="legacy-note" hidden>This is an original shared board. Its layout is unchanged. New draws use the current gold and harbor rules.</p>
+        <p id="legacy-board" class="legacy-note" hidden>This board was restored using its original generator. Edits are kept separately.</p>
         <div class="layer-tools">
           <div class="segments layer-buttons" role="group" aria-label="Map layers">
             <button class="layer" data-layer="all" type="button" aria-pressed="true">Full board</button>
             <button class="layer" data-layer="terrain" type="button" aria-pressed="false">Terrain</button>
             <button class="layer" data-layer="numbers" type="button" aria-pressed="false">Numbers</button>
           </div>
-          <label class="coordinate-toggle"><input id="coordinates" type="checkbox"> Show coordinates</label>
+          <div class="view-actions">
+            <label class="coordinate-toggle"><input id="coordinates" type="checkbox"> Show coordinates</label>
+            <button id="edit-board" class="button quiet" type="button" aria-controls="board-editor" aria-expanded="false" disabled>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 5 4 4M5 20l1-5L17 4l3 3L9 18z"/></svg>
+              <span>Edit board</span>
+            </button>
+          </div>
         </div>
+        <section id="board-editor" class="editor-panel" aria-labelledby="editor-title" hidden>
+          <div class="editor-header">
+            <div><h3 id="editor-title">Edit the layout</h3><p>Changes apply immediately. Setup recommendations are shown as warnings.</p></div>
+            <div class="editor-actions">
+              <button id="undo-swap" class="button quiet" type="button" disabled>Undo</button>
+              <button id="finish-edit" class="button primary" type="button">Done</button>
+            </div>
+          </div>
+          <div class="segments editor-modes" role="group" aria-label="What to edit">
+            <button type="button" class="editor-mode" data-kind="terrain" aria-pressed="true">Swap terrain</button>
+            <button type="button" class="editor-mode" data-kind="numbers" aria-pressed="false">Swap tokens</button>
+            <button type="button" class="editor-mode" data-kind="harbors" aria-pressed="false">Move harbors</button>
+          </div>
+          <p id="edit-keys" class="sr-only">Use the arrow keys to move among land hexes, and Enter or Space to select a hex.</p>
+          <p id="edit-hint">Pick two land hexes to swap their terrain. Number tokens stay in place.</p>
+          <form id="harbor-editor" class="harbor-editor" hidden>
+            <div class="harbor-field"><label for="harbor-choice">Harbor</label><select id="harbor-choice"><option value="">Choose a harbor</option></select></div>
+            <div class="harbor-field"><label for="harbor-destination">Coastal edge</label><select id="harbor-destination"><option value="">Choose an edge</option></select></div>
+            <button id="move-harbor" class="button quiet" type="submit" disabled>Move</button>
+          </form>
+          <p id="edit-feedback" role="status" hidden></p>
+          <div id="edit-impact" class="editor-impact" hidden>
+            <h4 id="edit-comparison">Compared with the previous layout</h4>
+            <ul id="edit-deltas" class="editor-deltas"></ul>
+            <ul id="edit-notes" class="editor-notes" hidden></ul>
+          </div>
+        </section>
         <div class="chart-shell">
           <div id="chart" class="chart" data-layer="all" data-zoom="1" aria-busy="true">
             <div id="map-canvas" class="map-canvas">
@@ -120,6 +153,14 @@
             <p id="tile-info" class="tile-info" aria-live="polite">Tap a hex or harbor to inspect it.</p>
           </div>
         </div>
+        <section id="edit-history-panel" class="editor-history" aria-labelledby="edit-history-title" hidden>
+          <div class="editor-header">
+            <div><h3 id="edit-history-title">Edit history</h3><p id="edit-history-hint">Undo any edit. Later edits replay in order.</p></div>
+            <button id="reset-edits" class="button quiet" type="button">Reset to original</button>
+          </div>
+          <p id="edit-history-empty">Your edits will appear here.</p>
+          <ol id="edit-history-list"></ol>
+        </section>
       </section>
 
       <aside class="sidebar" aria-label="Balance and house rules">
@@ -147,6 +188,10 @@
             <summary>How balance is measured</summary>
             <p>We try {{ draft_samples }} opening drafts on the central island, honoring spacing and reverse-order city picks. The opening figures show the 20th percentile of modeled starts. Matching number tokens only count once when we estimate the chance a roll produces something. These are estimates of dice odds, not guarantees about any game.</p>
           </details>
+          <div id="setup-warnings" class="setup-warnings" hidden>
+            <h3 id="setup-warning-title">Setup warnings</h3>
+            <ul id="setup-warning-list"></ul>
+          </div>
         </section>
 
         <section class="card rules-card" aria-labelledby="rules-title">
@@ -171,8 +216,9 @@
         <summary>Piece checklist</summary>
         <ul class="inventory-list">
           {% for key, quantity in inventory.items() %}<li><strong data-quantity="{{ key }}">{{ quantity }}</strong> {{ terrain_names[key]|lower }}</li>{% endfor %}
-          <li><strong id="number-total">38</strong> number tokens</li><li><strong>9</strong> suggested harbors</li>
+          <li><strong id="number-total">38</strong> number tokens</li><li><strong id="harbor-total">{{ harbor_counts.total() }}</strong> suggested harbors</li>
         </ul>
+        <p><strong id="generic-harbor-total">{{ harbor_counts.generic }}</strong> general 3:1 harbors, plus one 2:1 harbor for each basic resource.</p>
         <p class="inventory-token-label">Number tokens by value</p>
         <ul class="inventory-list token-counts" aria-label="Number token quantities">
           {% for number, quantity in token_counts %}<li><strong>{{ number }}</strong><span data-token-value="{{ number }}">×{{ quantity }}</span></li>{% endfor %}
