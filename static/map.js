@@ -78,7 +78,7 @@ function makeTile(tile) {
   const { x, y, terrain, number } = tile;
   const land = terrain !== "sea";
   const group = svgEl("g", {
-    id: "cell-" + tile.location, "data-cell": tile.location,
+    id: "cell-" + tile.location, "data-cell": tile.location, "data-island": tile.island ?? "",
     transform: translate(x * COLUMN, y * ROW),
     class: land ? "land-cell" : "water-cell",
   });
@@ -90,7 +90,8 @@ function makeTile(tile) {
       makeToken(number));
   } else {
     group.append(
-      svgEl("polygon", { points: HEX, fill: WATER[(y * 3 + x) % WATER.length], stroke: "#1a4450", "stroke-width": "1" }),
+      svgEl("polygon", { points: HEX, class: "sea-hex", fill: WATER[(y * 3 + x) % WATER.length],
+        stroke: "#1a4450", "stroke-width": "1" }),
       svgEl("path", { d: "M-17 1q4-3 8 0t8 0m6 4q4-3 8 0t8 0m-21-11q4-3 8 0t8 0", stroke: "#86acaa",
         "stroke-width": ".8", opacity: ".55", fill: "none", "pointer-events": "none" }),
     );
@@ -127,7 +128,8 @@ const waterKey = (x, y, edge) => key(x + EDGE_STEPS[edge][0], y + EDGE_STEPS[edg
 
 export function coastalEdges(board, portIndex) {
   const water = new Set(board.tiles.filter((tile) => tile.island === null).map((tile) => key(tile.x, tile.y)));
-  const occupied = new Map(board.harbors.map((port, i) => [waterKey(port.x, port.y, port.edge), i]));
+  const occupied = new Map(board.harbors.flatMap((port, i) =>
+    port.x === null ? [] : [[waterKey(port.x, port.y, port.edge), i]]));
   const port = board.harbors[portIndex];
   return board.tiles.flatMap((tile) => {
     if (tile.island === null) return [];
@@ -137,7 +139,8 @@ export function coastalEdges(board, portIndex) {
       if (!water.has(sea)) return [];
       const other = occupied.get(sea);
       const swap = other !== undefined && other !== portIndex ? board.harbors[other] : null;
-      const label = tile.location + " " + direction + " edge" + (swap ? " (swap with " + harborName(swap) + ")" : "");
+      const action = port.x === null ? "replace " : "swap with ";
+      const label = tile.location + " " + direction + " edge" + (swap ? " (" + action + harborName(swap) + ")" : "");
       return [{ tile, edge, label }];
     });
   });
@@ -205,6 +208,6 @@ export function drawMap(svg, board) {
     ...tiles.map(makeTile),
     makeMainBorder(tiles, cells),
     svgEl("g", { id: "harbor-targets", "aria-hidden": "true" }),
-    ...board.harbors.map((port, index) => makeHarbor(port, cells, index)),
+    ...board.harbors.flatMap((port, index) => port.x === null ? [] : [makeHarbor(port, cells, index)]),
   );
 }

@@ -109,9 +109,10 @@
           <div class="segments editor-modes" role="group" aria-label="What to edit">
             <button type="button" class="editor-mode" data-kind="terrain" aria-pressed="true">Swap terrain</button>
             <button type="button" class="editor-mode" data-kind="numbers" aria-pressed="false">Swap tokens</button>
+            <button type="button" class="editor-mode" data-kind="islands" aria-pressed="false">Move island tiles</button>
             <button type="button" class="editor-mode" data-kind="harbors" aria-pressed="false">Move harbors</button>
           </div>
-          <p id="edit-keys" class="sr-only">Use the arrow keys to move among land hexes, and Enter or Space to select a hex.</p>
+          <p id="edit-keys" class="sr-only">Use the arrow keys to browse selectable hexes and Enter or Space to pick one.</p>
           <p id="edit-hint">Pick two land hexes to swap their terrain. Number tokens stay in place.</p>
           <form id="harbor-editor" class="harbor-editor" hidden>
             <div class="harbor-field"><label for="harbor-choice">Harbor</label><select id="harbor-choice"><option value="">Choose a harbor</option></select></div>
@@ -164,28 +165,47 @@
       </section>
 
       <aside class="sidebar" aria-label="Balance and house rules">
+        {% set resources = [("wood","Lumber"),("brick","Brick"),("sheep","Wool"),("grain","Grain"),("ore","Ore")] %}
         <section class="card scores" aria-labelledby="scores-title">
           <div class="panel-title">
             <h2 id="scores-title">Board balance</h2>
-            <p>Opening strength comes first.</p>
           </div>
+          <section class="main-summary" aria-labelledby="main-balance-title">
+            <div class="gap-heading">
+              <h3 id="main-balance-title">Main island balance</h3>
+              <p class="gap-value"><strong id="main-gap-value">—</strong> pip gap</p>
+            </div>
+            <meter id="main-gap" class="gap-meter" min="0" max="{{ resource_pip_limit }}" value="0" aria-labelledby="main-balance-title" hidden></meter>
+            <p class="gap-scale" aria-hidden="true"><span>Even</span><span>Wider gap</span></p>
+            <p class="pip-heading" id="main-pips-title">Dice pips by resource</p>
+            <ul class="main-pips" aria-labelledby="main-pips-title">
+              {% for resource, name in resources %}
+              <li><span><i class="swatch {{ resource }}" aria-hidden="true"></i>{{ name }}</span><strong id="main-total-{{ resource }}">—</strong></li>
+              {% endfor %}
+            </ul>
+          </section>
           <div class="score-summary">
             <div class="score-label"><i class="opening-dot"></i> Opening balance</div>
             <p class="score-number"><span id="opening-pct">—</span><span id="opening-percent-suffix" hidden>%</span></p>
             <p id="opening-caption">Chance a roll produces something for a lower-end starting pair.</p>
             <div class="resource-coverage"><span id="opening-resources">—</span> basic resources at the lower end</div>
           </div>
-          <div class="world-summary">
-            <div class="score-label"><i class="world-dot"></i> Whole-board production</div>
-            <ul class="production-list" aria-label="Dice pips by resource">
-              {% for resource, name in [("wood","Lumber"),("brick","Brick"),("sheep","Wool"),("grain","Grain"),("ore","Ore")] %}
-              <li><span>{{ name }}</span><span class="bar-track"><meter id="pips-{{ resource }}" class="{{ resource }}" min="0" max="35" value="0" aria-label="{{ name }} dice pips"></meter></span><span id="total-{{ resource }}" class="pip-value">—</span></li>
+          <section class="world-summary" aria-labelledby="whole-balance-title">
+            <div class="gap-heading">
+              <h3 id="whole-balance-title">Whole-board production</h3>
+              <p class="gap-value"><strong id="whole-gap-value">—</strong> pip gap</p>
+            </div>
+            <meter id="whole-gap" class="gap-meter" min="0" max="{{ resource_pip_limit }}" value="0" aria-labelledby="whole-balance-title" hidden></meter>
+            <p class="gap-scale" aria-hidden="true"><span>Even</span><span>Wider gap</span></p>
+            <ul class="production-list" aria-label="Whole-board dice pips by resource">
+              {% for resource, name in resources %}
+              <li><span>{{ name }}</span><span class="bar-track"><meter id="pips-{{ resource }}" class="{{ resource }}" min="0" max="{{ resource_pip_limit }}" value="0" aria-label="{{ name }} dice pips"></meter></span><span id="total-{{ resource }}" class="pip-value">—</span></li>
               {% endfor %}
             </ul>
-            <p id="production-caption" class="muted">Total dice pips across all islands. Gold is separate.</p>
-          </div>
+          </section>
           <details class="scoring-details">
             <summary>How balance is measured</summary>
+            <p>Each gauge shows the pip gap between the strongest and weakest basic resource in its area. Smaller gaps mean more even production. Gold is excluded from the pip totals because it can produce any resource.</p>
             <p>We try {{ draft_samples }} opening drafts on the central island, honoring spacing and reverse-order city picks. The opening figures show the 20th percentile of modeled starts. Matching number tokens only count once when we estimate the chance a roll produces something. These are estimates of dice odds, not guarantees about any game.</p>
           </details>
           <div id="setup-warnings" class="setup-warnings" hidden>
@@ -197,7 +217,7 @@
         <details id="focus-panel" class="card focus-card">
           <summary><span>Starting resource balance</span><small id="focus-applied" hidden>Adjusted</small></summary>
           <div class="focus-body">
-            <p id="focus-help">Set priorities for the central island, then draw a fresh board. Outer islands, terrain, tokens, and harbors can all move.</p>
+            <p id="focus-help">Rebalance rearranges the main island for reliable starting rolls. Use the sliders to guide resource access among similarly strong starts.</p>
             <p class="focus-key">Percentages show modeled starting pairs that can produce each resource on at least {{ access_pips }} of 36 dice outcomes.</p>
             <form id="focus-form">
               {% for resource, name in [("brick","Brick"),("wood","Lumber"),("ore","Ore"),("grain","Grain"),("sheep","Wool")] %}

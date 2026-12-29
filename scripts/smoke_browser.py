@@ -51,7 +51,10 @@ def exercise_editor(browser, url, output, errors):
     expect(page.locator("#cell-A2")).to_be_focused()
     page.keyboard.press("Space")
     expect(page.locator("#edit-feedback")).to_have_text("Swapped terrain at A1 and A2.")
-    expect(page.locator("#edit-deltas")).to_contain_text("Production gap −1 pip")
+    expect(page.locator("#edit-deltas")).to_contain_text("Main island gap unchanged")
+    expect(page.locator("#edit-deltas")).to_contain_text("Whole-board gap −1 pip")
+    expect(page.locator("#main-gap")).to_have_js_property("value", 8)
+    expect(page.locator("#whole-gap")).to_have_js_property("value", 7)
     assert page.url != url and "edits=" in page.url
     page.get_by_role("button", name="Undo", exact=True).click()
     expect(page.locator("#edit-feedback")).to_have_text("Edit undone. Later edits were replayed.")
@@ -157,13 +160,28 @@ def exercise_opening_focus(browser, url, output, errors):
     page.goto(url)
     ready(page, gold=4)
     page.get_by_role("button", name="Edit board", exact=True).click()
-    tiles = page.locator(".land-cell")
-    first = tiles.first.locator("title").text_content().split(" · ")[1]
-    second = next(i for i, title in enumerate(tiles.locator("title").all_text_contents()) if title.split(" · ")[1] != first)
-    tiles.first.click()
-    tiles.nth(second).click()
+    page.get_by_role("button", name="Move island tiles").click()
+    source = page.locator('.land-cell:not([data-island="0"])').first
+    origin = source.get_attribute("data-cell")
+    pieces = source.locator("title").text_content().split(" · ", 1)[1]
+    source.click()
+    expect(page.locator("#edit-hint")).to_contain_text("Pick a highlighted sea hex")
+    target = page.locator('.water-cell[role="button"]').first
+    destination = target.get_attribute("data-cell")
+    target.focus()
+    page.keyboard.press("Escape")
+    expect(page.locator(f"#cell-{origin}")).to_be_focused()
+    page.keyboard.press("Enter")
+    target.focus()
+    if output:
+        page.locator(".map-card").screenshot(path=output / "catan-island-move.png", animations="disabled")
+    with page.expect_response(lambda response: "relocate=" in response.url) as move:
+        page.keyboard.press("Space")
     expect(page.locator("#edit-history-list li")).to_have_count(1)
-    assert "edits=t" in page.url
+    expect(page.locator(f"#cell-{origin} title")).to_have_text(origin + " · Sea")
+    expect(page.locator(f"#cell-{destination} title")).to_have_text(destination + " · " + pieces)
+    assert "edits=m" in page.url
+    moved = move.value.json()
     edited = page.url
     page.get_by_role("button", name="Done", exact=True).click()
     original = page.locator(".land-cell title").all_text_contents()
@@ -178,22 +196,29 @@ def exercise_opening_focus(browser, url, output, errors):
     with page.expect_response(lambda response: "focus=24224" in response.url) as fresh:
         panel.get_by_role("button", name="Rebalance", exact=True).click()
     expect(panel.locator("#focus-feedback")).to_have_text(
-        "Fresh board drawn for these priorities. Use Previous to return to the earlier layout."
+        "Main island rebalanced. Use Edit history to undo this change."
     )
     ready(page, gold=4)
     result = fresh.value.json()
+    main = result["balance"]["main_production"]
+    expect(page.locator("#main-gap")).to_have_js_property("value", main["spread"])
+    for resource, pips in main["pips"].items():
+        expect(page.locator(f"#main-total-{resource}")).to_have_text(str(pips))
     for note in result.get("focus_notes", []):
         expect(panel.locator("#focus-notes")).to_contain_text(note)
     assert result["opening_focus"]["wood"] == result["opening_focus"]["sheep"] == 2
-    assert page.locator(".harbor title").all_text_contents() != harbors
-    assert page.locator(".land-cell").evaluate_all("(nodes) => nodes.map(node => node.dataset.cell)") != original_coast
+    assert page.locator(".harbor title").all_text_contents() == harbors
+    assert page.locator(".land-cell").evaluate_all("(nodes) => nodes.map(node => node.dataset.cell)") == original_coast
+    assert result["harbors"] == moved["harbors"]
+    assert [t for t in result["tiles"] if t["island"] != 0] == [t for t in moved["tiles"] if t["island"] != 0]
     changed = page.locator(".land-cell title").all_text_contents()
     assert changed != original
-    expect(page.locator("#edit-history-list li")).to_have_count(0)
+    expect(page.locator("#edit-history-list li")).to_have_count(2)
     focused = page.url
     query = parse_qs(urlsplit(focused).query)
-    assert query["board"] == [str(result["seed"])] and query["board"] != parse_qs(urlsplit(url).query)["board"]
-    assert query["priorities"] == ["24224"] and query["comparison"] == [result["comparison"]]
+    assert query["board"] == parse_qs(urlsplit(url).query)["board"]
+    assert query["edits"] == [result["edits"]]
+    assert result["edits"].startswith(moved["edits"] + "c24224")
     if output:
         panel.screenshot(path=output / "catan-opening-focus.png", animations="disabled")
     page.get_by_role("button", name="Share", exact=True).click()
@@ -208,13 +233,18 @@ def exercise_opening_focus(browser, url, output, errors):
     page.reload()
     ready(page, gold=4)
     page.get_by_role("button", name="My boards").click()
-    page.locator("#saved-boards").get_by_role("button", name=f"Open board {result['seed']}", exact=True).click()
+    saved = page.locator("#saved-boards").get_by_role("button", name=re.compile(r"Open board \d+ \(History"))
+    saved.click()
     expect(page).to_have_url(focused)
     ready(page, gold=4)
     assert page.locator(".land-cell title").all_text_contents() == changed
     if not panel.evaluate("(el) => el.open"):
         page.get_by_text("Starting resource balance", exact=True).click()
     expect(panel.get_by_role("slider", name="Wool", exact=True)).to_have_value("2")
+    page.get_by_role("button", name="Undo edit 2", exact=True).click()
+    expect(page.get_by_role("button", name="Restore edit 2", exact=True)).to_be_visible()
+    assert page.locator(".land-cell title").all_text_contents() == original
+    assert page.locator(".harbor title").all_text_contents() == harbors
     desktop.close()
 
     phone = browser.new_context(viewport={"width": 390, "height": 844}, is_mobile=True, has_touch=True)
@@ -229,6 +259,11 @@ def exercise_opening_focus(browser, url, output, errors):
     assert page.evaluate("document.documentElement.scrollWidth === innerWidth"), "Mobile priorities overflow"
     panel.get_by_role("button", name="Set all even", exact=True).tap()
     expect(panel.get_by_role("slider", name="Lumber", exact=True)).to_have_value("0")
+    page.get_by_role("button", name="Edit board", exact=True).tap()
+    page.get_by_role("button", name="Move island tiles", exact=True).tap()
+    page.locator('.land-cell:not([data-island="0"])').first.tap()
+    page.locator('.water-cell[role="button"]').first.tap()
+    expect(page.locator("#edit-history-list li")).to_have_count(3)
     phone.close()
 
 
@@ -248,10 +283,13 @@ def run(channel, output):
             page.goto(url)
             ready(page)
             expect(page.locator("#opening-pct")).not_to_have_text("—")
+            expect(page.get_by_role("meter", name="Main island balance")).to_have_attribute("aria-valuetext", "8 pip gap")
+            expect(page.get_by_role("meter", name="Whole-board production")).to_have_attribute("aria-valuetext", "8 pip gap")
             expect(page.get_by_text("First attack is a warning")).to_be_visible()
             expect(page.get_by_role("button", name="Previous board")).to_be_disabled()
             if output:
                 page.screenshot(path=output / "catan-desktop.png", full_page=True, animations="disabled")
+                page.locator(".scores").screenshot(path=output / "catan-balance.png", animations="disabled")
 
             page.get_by_role("button", name="Terrain", exact=True).click()
             expect(page.locator(".tile-token:visible")).to_have_count(0)
@@ -388,6 +426,13 @@ def run(channel, output):
             assert mobile.evaluate("document.documentElement.scrollWidth === innerWidth"), "Mobile editor overflows"
             mobile.get_by_role("button", name="Undo", exact=True).tap()
             expect(mobile.locator("#board-id")).to_contain_text("Original layout")
+            mobile.locator("#cell-A6 .tile-ground").tap()
+            mobile.locator("#cell-C3 .tile-ground").tap()
+            expect(mobile.locator("#main-gap")).to_have_js_property("value", 5)
+            expect(mobile.locator("#whole-gap")).to_have_js_property("value", 8)
+            expect(mobile.locator("#edit-deltas")).to_contain_text("Main island gap −3 pips")
+            mobile.get_by_role("button", name="Undo", exact=True).tap()
+            expect(mobile.locator("#main-gap")).to_have_js_property("value", 8)
             mobile.get_by_role("button", name="Move harbors").tap()
             mobile.get_by_label("Harbor", exact=True).select_option("0")
             mobile.get_by_label("Coastal edge", exact=True).select_option("A4,2")

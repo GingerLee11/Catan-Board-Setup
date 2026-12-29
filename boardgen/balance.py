@@ -1,4 +1,4 @@
-"""Separate fair-opening and whole-map production measures."""
+"""Measure opening access and production on the main island and whole map."""
 
 from dataclasses import asdict, dataclass
 from random import Random
@@ -63,6 +63,7 @@ class ResourceAccess:
 class Balance:
     opening: Opening
     production: Production
+    main_production: Production
 
     @property
     def rank(self) -> tuple[float, float, int]:
@@ -155,14 +156,16 @@ def _opening_drafts(tiles: tuple[Tile, ...], players: int, drafts: int) -> tuple
     return opening, pairs
 
 
-def _whole_board(tiles: tuple[Tile, ...]) -> Production:
-    return score_production({tile.cell: tile.terrain for tile in tiles},
-                            {tile.cell: tile.number for tile in tiles})
+def _balance(opening: Opening, tiles: tuple[Tile, ...]) -> Balance:
+    terrain = {tile.cell: tile.terrain for tile in tiles}
+    numbers = {tile.cell: tile.number for tile in tiles}
+    main_terrain = {tile.cell: tile.terrain for tile in tiles if tile.island == 0}
+    return Balance(opening, score_production(terrain, numbers), score_production(main_terrain, numbers))
 
 
 def score_board(tiles: tuple[Tile, ...], players: int, drafts: int = DRAFT_SAMPLES) -> Balance:
     opening, _ = _opening_drafts(tiles, players, drafts)
-    return Balance(opening, _whole_board(tiles))
+    return _balance(opening, tiles)
 
 
 def analyze_opening(tiles: tuple[Tile, ...], players: int) -> tuple[Balance, dict[str, ResourceAccess]]:
@@ -184,4 +187,4 @@ def analyze_opening(tiles: tuple[Tile, ...], players: int) -> tuple[Balance, dic
             round(100 * sum(p >= ACCESS_PIPS for p in pips) / len(pips)),
             _percentile(pips, 1, 5),
         )
-    return Balance(opening, _whole_board(tiles)), access
+    return _balance(opening, tiles), access

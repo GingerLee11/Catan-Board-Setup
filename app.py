@@ -11,7 +11,7 @@ from boardgen.generator import MAX_SEED, GenerationError, generate_board
 from boardgen.rebalance import FocusComparison, decode_focus, generate_focused_board
 from boardgen.scenario import (
     DEFAULT_GOLD, FULL_REDRAW_VERSION, GENERATOR_VERSION, GOLD_COUNTS, HOUSE_RULES, LAND_INVENTORY, LEGACY_VERSION,
-    MAIN_TOKENS, OUTER_TOKENS, SEA_COUNT, SUPPORTED_VERSIONS, TERRAIN, harbor_inventory,
+    MAIN_TOKENS, OUTER_TOKENS, PIPS, SEA_COUNT, SUPPORTED_VERSIONS, TERRAIN, harbor_inventory,
 )
 
 
@@ -34,6 +34,7 @@ def create_app() -> Flask:
                                harbor_counts=harbor_inventory(GENERATOR_VERSION),
                                board_api=url_for("boards"), draft_samples=DRAFT_SAMPLES,
                                access_pips=ACCESS_PIPS,
+                               resource_pip_limit=max(LAND_INVENTORY.values()) * max(PIPS.values()),
                                default_gold=DEFAULT_GOLD, gold_counts=GOLD_COUNTS)
 
     @app.get("/healthz")
@@ -60,6 +61,7 @@ def create_app() -> Flask:
             edits = request.args.get("edits", "")
             layout_off = request.args.get("layout_off") == "1"
             move = request.args.get("swap")
+            relocation = request.args.get("relocate")
             harbor = request.args.get("harbor")
             toggle = request.args.get("toggle")
             reset = request.args.get("reset") == "1"
@@ -72,8 +74,8 @@ def create_app() -> Flask:
                 raise ValueError("An opening comparison needs its original priorities.")
             priorities = decode_focus(priorities_code) if priorities_code is not None else None
             comparison = FocusComparison.decode(comparison_code) if comparison_code is not None else None
-            if (layout or edits or move is not None or harbor is not None or toggle is not None or reset
-                    or focus is not None or priorities is not None) and seed is None:
+            if (layout or edits or reset or any(action is not None for action in
+                    (move, relocation, harbor, toggle, focus, priorities))) and seed is None:
                 raise ValueError("An edited board needs its original board ID.")
         except ValueError as exc:
             return jsonify(error=str(exc)), 400
@@ -83,30 +85,9 @@ def create_app() -> Flask:
                 seed = (seed + 1) & MAX_SEED
         try:
             board = base_board(players, seed, gold, version, priorities)
-            if focus is not None:
-                if move is not None or harbor is not None or toggle is not None or reset:
-                    raise EditError("Choose one board action at a time.")
-                try:
-                    requested = decode_focus(focus)
-                except ValueError as exc:
-                    raise EditError(str(exc)) from exc
-                prior = edited_payload(board, layout, edits, layout_off=layout_off, priorities=priorities,
-                                       comparison=comparison)
-                next_seed = secrets.randbits(32)
-                if next_seed == seed:
-                    next_seed = (next_seed + 1) & MAX_SEED
-                before_shape = tuple(tile["island"] for tile in prior["tiles"])
-                for attempt in range(3):
-                    if next_seed == seed:
-                        next_seed = (next_seed + 1) & MAX_SEED
-                    new_board = base_board(players, next_seed, gold, FULL_REDRAW_VERSION, requested)
-                    if tuple(tile.island for tile in new_board.tiles) != before_shape or attempt == 2:
-                        break
-                    next_seed = (next_seed + 1) & MAX_SEED
-                return jsonify(edited_payload(new_board, priorities=requested,
-                                              comparison=FocusComparison.from_payload(prior)))
             return jsonify(edited_payload(board, layout, edits, layout_off=layout_off,
-                                          move=move, harbor=harbor, toggle=toggle, reset=reset,
+                                          move=move, harbor=harbor, relocation=relocation, focus=focus,
+                                          toggle=toggle, reset=reset,
                                           priorities=priorities, comparison=comparison))
         except GenerationError as exc:
             return jsonify(error=str(exc)), 503

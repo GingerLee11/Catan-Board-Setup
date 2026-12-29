@@ -103,7 +103,7 @@ function paintInventory(board) {
     label.textContent = "×" + (numbers[label.dataset.tokenValue] ?? 0);
   }
   byId("number-total").textContent = tokenCount;
-  byId("harbor-total").textContent = board.harbors.length;
+  byId("harbor-total").textContent = board.harbors.filter((port) => port.x !== null).length;
   byId("generic-harbor-total").textContent = board.harbors.filter((port) => port.kind === "generic").length;
   byId("gold-checklist-note").textContent = {
     2: "Use two gold tiles and one fewer 11 token than in the three-gold setup.",
@@ -112,16 +112,36 @@ function paintInventory(board) {
   }[board.gold];
 }
 
+function paintBalance({ opening, main_production: main, production }) {
+  byId("opening-pct").textContent = opening.roll_percent;
+  byId("opening-percent-suffix").hidden = false;
+  byId("opening-resources").textContent = opening.low_resources + " of 5";
+  for (const [scope, result] of [["main", main], ["whole", production]]) {
+    const gauge = byId(scope + "-gap");
+    gauge.value = result.spread;
+    gauge.setAttribute("aria-valuetext", result.spread + " pip gap");
+    gauge.hidden = false;
+    byId(scope + "-gap-value").textContent = result.spread;
+  }
+  for (const [resource, total] of Object.entries(production.pips)) {
+    byId("main-total-" + resource).textContent = main.pips[resource];
+    byId("pips-" + resource).value = total;
+    byId("total-" + resource).textContent = total;
+  }
+}
+
 function showBoard(board) {
   drawMap(svg, board);
   byId("map-placeholder").hidden = true;
   svg.removeAttribute("hidden");
   byId("tile-info").textContent = "Tap a hex or harbor to inspect it.";
-  countLabel.textContent = board.tiles.length + " hexes · " + new Set(
+  const islands = board.island_count ?? new Set(
     board.tiles.filter((t) => t.island !== null).map((t) => t.island),
-  ).size + " islands · " + board.gold + " gold";
+  ).size;
+  countLabel.textContent = board.tiles.length + " hexes · " + islands + " islands · " + board.gold + " gold";
   byId("legacy-board").hidden = board.version >= Number(version);
   paintInventory(board);
+  paintBalance(board.balance);
   focusControls.paintBoard(board);
   const warnings = setupNotes(board);
   byId("setup-warnings").hidden = !warnings.length;
@@ -132,22 +152,12 @@ function showBoard(board) {
     return li;
   }));
 
-  const { opening, production } = board.balance;
-  byId("opening-pct").textContent = opening.roll_percent;
-  byId("opening-percent-suffix").hidden = false;
-  byId("opening-resources").textContent = opening.low_resources + " of 5";
-  for (const [resource, total] of Object.entries(production.pips)) {
-    byId("pips-" + resource).value = total;
-    byId("total-" + resource).textContent = total;
-  }
-  byId("production-caption").textContent = production.spread
-    + "-pip gap from highest to lowest. Gold is separate.";
   byId("board-id").textContent = "Board " + board.seed + " · " + board.players + " players · " + board.gold + " gold"
     + (layoutTag(board) ? " · " + layoutTag(board) : "") + (board.at_original ? " · Original layout" : "");
   pickPlayers(board.players);
   pickGold(board.gold);
   status.textContent = board.players + "-player board ready with " + board.gold + " gold tiles. Opening roll coverage "
-    + opening.roll_percent + " percent.";
+    + board.balance.opening.roll_percent + " percent.";
 }
 
 function restoreChoices() {
@@ -183,7 +193,7 @@ async function getBoard({ players, gold = defaultGold, seed = null, v = version,
   if (!state.board) byId("map-placeholder").textContent = "Charting a new board…";
   errorBox.hidden = true;
   status.textContent = rebalancing ? "Rebalancing starting resources." : "Drawing a board.";
-  if (rebalancing) focusControls.feedback("Drawing new islands, terrain, tokens, and harbors…");
+  if (rebalancing) focusControls.feedback("Rearranging the main island…");
 
   try {
     const target = apiURL({ players, gold, seed, v, layout, layout_off, edits, priorities, comparison });
@@ -193,7 +203,7 @@ async function getBoard({ players, gold = defaultGold, seed = null, v = version,
     const data = await response.json().catch(() => null);
     if (request !== state.request) return;
     if (!response.ok || !data) {
-      if (rebalancing) focusControls.feedback(data?.error ?? "Could not rebalance this board. It is unchanged.", true);
+      if (rebalancing) focusControls.feedback(data?.error ?? "Could not rebalance the main island. Try again.", true);
       else showError(data?.error ?? "The board could not be drawn. Try again.");
       restoreChoices();
       return;
@@ -201,7 +211,7 @@ async function getBoard({ players, gold = defaultGold, seed = null, v = version,
     showBoard(data);
     state.board = data;
     if (rebalancing) {
-      focusControls.feedback("Fresh board drawn for these priorities. Use Previous to return to the earlier layout.");
+      focusControls.feedback("Main island rebalanced. Use Edit history to undo this change.");
     }
     editor.renderHistory();
     library.remember(data, replaced);
@@ -212,7 +222,7 @@ async function getBoard({ players, gold = defaultGold, seed = null, v = version,
     }
   } catch {
     if (request !== state.request) return;
-    if (rebalancing) focusControls.feedback("Could not rebalance the board. It is unchanged. Try again.", true);
+    if (rebalancing) focusControls.feedback("Could not rebalance the main island. Try again.", true);
     else showError("Could not load a board. Check your connection and try New board.");
     restoreChoices();
   } finally {

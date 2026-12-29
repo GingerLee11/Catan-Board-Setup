@@ -1,0 +1,7 @@
+services:
+  - type: web
+    name: catan-board-builder
+    runtime: docker
+    plan: free
+    healthCheckPath: /healthz
+    autoDeployTrigger: checksPass

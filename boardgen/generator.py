@@ -295,7 +295,7 @@ def validate(tiles: tuple[Tile, ...], harbors: tuple[Harbor, ...], gold: int = D
     used_vertices, used_water = set(), set()
     outer_ports = set()
     for harbor in harbors:
-        if harbor.cell not in land or not 0 <= harbor.edge < 6:
+        if harbor.cell not in land or harbor.edge is None or not 0 <= harbor.edge < 6:
             raise ValueError("A harbor is not attached to land.")
         if strict and harbor.kind == by_cell[harbor.cell].terrain:
             raise ValueError(f"A 2:1 harbor cannot match its coastal terrain ({CELL_NAMES[harbor.cell]}).")

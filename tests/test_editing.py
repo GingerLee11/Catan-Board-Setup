@@ -3,7 +3,7 @@ from unittest import TestCase
 from app import create_app
 from boardgen.generator import generate_board
 from boardgen.harbors import coastal_sites, harbors_too_close
-from boardgen.scenario import CELL_NAMES, GENERATOR_VERSION, MAIN_SET, Harbor
+from boardgen.scenario import CELL_NAMES, GENERATOR_VERSION, MAIN_SET, NEIGHBORS, Harbor
 
 
 class EditingTests(TestCase):
@@ -28,6 +28,7 @@ class EditingTests(TestCase):
         self.assertEqual(lookup["A2"], {**baseline["A2"], "terrain": baseline["A1"]["terrain"]})
         self.assertEqual(edited["harbors"], self.base["harbors"])
         self.assertEqual(edited["original_balance"], self.base["balance"])
+        self.assertEqual(edited["balance"]["main_production"], self.base["balance"]["main_production"])
         self.assertNotEqual(edited["balance"]["production"], self.base["balance"]["production"])
         self.assertEqual(edited, self.get(edits=edited["edits"]).json)
         self.assertEqual(self.get().json, self.base)
@@ -155,11 +156,59 @@ class EditingTests(TestCase):
         self.assertEqual(self.get(layout=layout, layout_off=1).json, undone)
         self.assertTrue(self.get(v=1, swap="terrain,A1,A2").json.get("edit_history"))
 
+    def test_relocation_moves_the_tile_and_token_into_sea(self):
+        response = self.get(relocate="A1,B3")
+        self.assertEqual(response.status_code, 200)
+        moved = response.json
+        before = {tile["location"]: tile for tile in self.base["tiles"]}
+        after = {tile["location"]: tile for tile in moved["tiles"]}
+        self.assertEqual((after["B3"]["terrain"], after["B3"]["number"]),
+                         (before["A1"]["terrain"], before["A1"]["number"]))
+        self.assertEqual((after["A1"]["terrain"], after["A1"]["number"], after["A1"]["island"]), ("sea", None, None))
+        self.assertEqual([t for t in moved["tiles"] if t["island"] == 0],
+                         [t for t in self.base["tiles"] if t["island"] == 0])
+        self.assertEqual(moved["balance"], self.base["balance"])
+        self.assertTrue(any("Outer land touches the main island" in note for note in moved["placement_notes"]))
+        self.assertEqual(self.get(edits=moved["edits"]).json, moved)
+        self.assertTrue(self.get(edits=moved["edits"], toggle="0").json["at_original"])
+
+    def test_relocation_fits_affected_harbors_to_the_new_coast(self):
+        # G1 hosted a harbor facing F1. Moving either piece can change that coast.
+        for move in ("G1,F1", "A1,F1"):
+            with self.subTest(move=move):
+                moved = self.get(relocate=move).json
+                cells = {(t["x"], t["y"]): t for t in moved["tiles"]}
+                self.assertEqual([port["kind"] for port in moved["harbors"]],
+                                 [port["kind"] for port in self.base["harbors"]])
+                self.assertEqual(sum(a != b for a, b in zip(moved["harbors"], self.base["harbors"])), 1)
+                water = set()
+                for port in moved["harbors"]:
+                    cell = port["x"], port["y"]
+                    self.assertIsNotNone(cells[cell]["island"])
+                    facing = NEIGHBORS[cell][port["edge"]]
+                    self.assertIsNone(cells[facing]["island"])
+                    self.assertNotIn(facing, water)
+                    water.add(facing)
+                self.assertEqual(self.get(edits=moved["edits"], toggle="0").json["harbors"], self.base["harbors"])
+
+    def test_later_edits_can_use_a_moved_tile_and_replay_after_undo(self):
+        moved = self.get(relocate="A1,A3").json
+        swapped = self.get(edits=moved["edits"], swap="numbers,A3,A4").json
+        later = self.get(edits=swapped["edits"], relocate="A3,B3").json
+        self.assertEqual(self.get(edits=later["edits"]).json, later)
+        undone = self.get(edits=later["edits"], toggle="0").json
+        self.assertTrue(undone["at_original"])
+        self.assertEqual([change["active"] for change in undone["edit_history"]], [False, True, True])
+        self.assertEqual([change["effective"] for change in undone["edit_history"]], [False, False, False])
+        self.assertEqual(self.get(edits=undone["edits"], toggle="0").json, later)
+
     def test_only_impossible_or_invalid_commands_are_rejected(self):
         for query in ({"swap": "terrain,A1,A3"}, {"swap": "numbers,A1,A1"}, {"harbor": "0,A1,1"},
                       {"harbor": "9,A4,3"}, {"edits": "h9998"}, {"edits": "<bad>"}, {"toggle": "99"},
                       {"layout": "1" + "w5" * 38}, {"layout": "1" + "w7" * 38},
-                      {"swap": "terrain,A1,A2", "reset": 1}):
+                      {"swap": "terrain,A1,A2", "reset": 1}, {"relocate": "A1,A2"},
+                      {"relocate": "C3,A3"}, {"relocate": "A3,F1"}, {"relocate": "A1,A3", "focus": "22222"}):
             with self.subTest(query=query):
                 self.assertEqual(self.get(**query).status_code, 422)
         self.assertEqual(self.get(seed=None, swap="terrain,A1,A2").status_code, 400)
+        self.assertEqual(self.get(seed=None, relocate="A1,A3").status_code, 400)

@@ -157,14 +157,19 @@ class GeneratorTests(TestCase):
         with self.assertRaisesRegex(ValueError, "cannot match its coastal terrain"):
             validate(self.board.tiles, tuple(harbors))
 
-    def test_opening_and_whole_board_measure_different_things(self):
+    def test_main_island_and_opening_ignore_outer_production(self):
         tiles = self.board.tiles
+        expected = {resource: sum(PIPS[tile.number] for tile in tiles if tile.island == 0 and tile.terrain == resource)
+                    for resource in BASICS}
+        self.assertEqual(self.board.balance.main_production.pips, expected)
+        self.assertEqual(self.board.balance.main_production.spread, max(expected.values()) - min(expected.values()))
         outer_ore = next(i for i, t in enumerate(tiles) if t.terrain == "ore" and t.island > 0)
         altered = list(tiles)
         altered[outer_ore] = replace(altered[outer_ore],
                                      number=2 if altered[outer_ore].number != 2 else 6)
         new_score = score_board(tuple(altered), self.board.players)
         self.assertEqual(new_score.opening, self.board.balance.opening)
+        self.assertEqual(new_score.main_production, self.board.balance.main_production)
         self.assertNotEqual(new_score.production.pips["ore"], self.board.balance.production.pips["ore"])
         bit = NUMBER_BITS[8]
         self.assertEqual(ROLL_WEIGHT[bit | bit], PIPS[8])

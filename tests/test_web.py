@@ -8,6 +8,14 @@ from boardgen.generator import GenerationError
 from boardgen.scenario import GENERATOR_VERSION, harbor_inventory
 
 
+def legacy_digest(board, *extra_keys):
+    legacy = {key: board[key] for key in ("tiles", "harbors", *extra_keys)}
+    # Keep the original layout and balance checksums while displaying the
+    # per-island production breakdown on boards from all generator versions.
+    legacy["balance"] = {key: board["balance"][key] for key in ("opening", "production")}
+    return hashlib.sha256(json.dumps(legacy, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
 class WebTests(TestCase):
     def setUp(self):
         self.client = create_app().test_client()
@@ -39,8 +47,7 @@ class WebTests(TestCase):
 
     def test_original_share_link_preserves_even_legacy_gold_placement(self):
         board = self.client.get("/api/boards?players=6&seed=1729&v=1").json
-        legacy = {key: board[key] for key in ("players", "seed", "version", "tiles", "harbors", "balance")}
-        digest = hashlib.sha256(json.dumps(legacy, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+        digest = legacy_digest(board, "players", "seed", "version")
         self.assertEqual(digest, "f8b5246f8e99d6fea690d50286c18e60d34cd4cb1d37d29d1a93b987b89b48a5")
 
     def test_version_two_preserves_harbor_order_and_replays_saved_edits(self):
@@ -51,21 +58,15 @@ class WebTests(TestCase):
         ):
             with self.subTest(suffix=suffix):
                 board = self.client.get("/api/boards?v=2&" + suffix).json
-                legacy = {key: board[key] for key in ("tiles", "harbors", "balance")}
-                digest = hashlib.sha256(json.dumps(legacy, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-                self.assertEqual(digest, expected)
+                self.assertEqual(legacy_digest(board), expected)
 
     def test_reported_version_three_link_keeps_the_original_harbors(self):
         board = self.client.get("/api/boards?players=6&seed=2187474135&v=3&gold=4").json
-        legacy = {key: board[key] for key in ("tiles", "harbors", "balance")}
-        digest = hashlib.sha256(json.dumps(legacy, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-        self.assertEqual(digest, "85fb6f5c9005c7d1f185c336cdb52f177ed03f50341126290fd476ca24a86f1c")
+        self.assertEqual(legacy_digest(board), "85fb6f5c9005c7d1f185c336cdb52f177ed03f50341126290fd476ca24a86f1c")
 
     def test_version_four_retains_the_prior_harbor_layout(self):
         board = self.client.get("/api/boards?players=6&seed=2187474135&v=4&gold=4").json
-        legacy = {key: board[key] for key in ("tiles", "harbors", "balance")}
-        digest = hashlib.sha256(json.dumps(legacy, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-        self.assertEqual(digest, "6e0512d3ff07c1a7df8f9d18864dc0421fa575db90cadadb39b11d226689cb82")
+        self.assertEqual(legacy_digest(board), "6e0512d3ff07c1a7df8f9d18864dc0421fa575db90cadadb39b11d226689cb82")
 
     def test_new_board_avoids_previous_seed(self):
         with patch("app.secrets.randbits", return_value=7):

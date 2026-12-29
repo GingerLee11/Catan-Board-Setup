@@ -105,18 +105,24 @@ export class BoardEditor {
 
   select(tile) {
     if (!this.active || this.pending || this.mode === "harbors") return;
-    if (tile.island === null) {
-      this.error("Only land hexes can be swapped. Island shapes stay fixed.");
+    const relocating = this.mode === "islands";
+    if (relocating && (tile.island === 0 || (tile.island === null && !this.selected))) {
+      this.error("Pick an outer-island tile first, then a sea hex.");
+      return;
+    }
+    if (!relocating && tile.island === null) {
+      this.error("Pick two land hexes to swap.");
       return;
     }
     this.focusCell = tile.location;
     this.feedback = null;
-    if (!this.selected || this.selected === tile) {
-      this.selected = this.selected ? null : tile;
+    if (!this.selected || this.selected === tile || (relocating && tile.island !== null)) {
+      this.selected = this.selected === tile ? null : tile;
       this.render();
       return;
     }
-    this.perform({ swap: [this.mode, this.selected.location, tile.location].join(",") },
+    const pair = this.selected.location + "," + tile.location;
+    this.perform(relocating ? { relocate: pair } : { swap: this.mode + "," + pair },
       (board) => board.edit_history.at(-1).label);
   }
 
@@ -193,13 +199,15 @@ export class BoardEditor {
   onKey(event) {
     if (!this.active) return;
     if (event.key === "Escape" && !this.pending) {
+      this.focusCell = this.selected?.location ?? this.focusCell;
       this.clearSelection();
       this.feedback = null;
       this.render();
+      this.syncMap(true);
       return;
     }
     if (this.mode === "harbors") return;
-    const nodes = Array.from(this.map.querySelectorAll(".land-cell"));
+    const nodes = Array.from(this.map.querySelectorAll('[data-cell][role="button"]'));
     const index = nodes.indexOf(event.target);
     if (index === -1) return;
     if (["Enter", " "].includes(event.key)) {
@@ -217,10 +225,14 @@ export class BoardEditor {
     this.map.setAttribute("role", this.active ? "group" : "img");
     if (keyboardTiles) this.map.setAttribute("aria-describedby", "edit-keys");
     else this.map.removeAttribute("aria-describedby");
-    const land = Array.from(this.map.querySelectorAll(".land-cell"));
-    const focused = land.find((node) => node.dataset.cell === this.focusCell) ?? land[0];
-    for (const node of land) {
-      if (!keyboardTiles) {
+    const cells = Array.from(this.map.querySelectorAll("[data-cell]"));
+    const candidates = keyboardTiles ? cells.filter((node) => {
+      if (this.mode !== "islands") return node.classList.contains("land-cell");
+      return node.classList.contains("water-cell") ? this.selected !== null : node.dataset.island !== "0";
+    }) : [];
+    const focused = candidates.find((node) => node.dataset.cell === this.focusCell) ?? candidates[0];
+    for (const node of cells) {
+      if (!candidates.includes(node)) {
         for (const name of ["role", "tabindex", "aria-label", "aria-pressed"]) node.removeAttribute(name);
         node.classList.remove("edit-first");
         continue;
@@ -249,7 +261,7 @@ export class BoardEditor {
     const source = byId("harbor-choice");
     source.replaceChildren(new Option("Choose a harbor", ""), ...board.harbors.map((port, i) => {
       const first = board.tiles.find((tile) => tile.x === port.x && tile.y === port.y);
-      return new Option(harborName(port) + " at " + first.location, String(i));
+      return new Option(harborName(port) + (first ? " at " + first.location : " (unplaced)"), String(i));
     }));
     source.value = this.selectedPort === null ? "" : String(this.selectedPort);
     source.disabled = Boolean(this.pending);
@@ -269,8 +281,9 @@ export class BoardEditor {
     const { balance } = board;
     const before = this.comparison.against;
     const chips = [
+      deltaChip("Main island gap", balance.main_production.spread - before.main_production.spread, "pips", false),
       deltaChip("Opening chance", balance.opening.roll_percent - before.opening.roll_percent, "percentage points", true),
-      deltaChip("Production gap", balance.production.spread - before.production.spread, "pips", false),
+      deltaChip("Whole-board gap", balance.production.spread - before.production.spread, "pips", false),
     ];
     const variety = balance.opening.low_resources - before.opening.low_resources;
     const gap = balance.opening.median_gap - before.opening.median_gap;
@@ -337,13 +350,22 @@ export class BoardEditor {
         button.disabled = Boolean(this.pending);
         button.setAttribute("aria-pressed", String(button.dataset.kind === this.mode));
       }
-      byId("edit-hint").textContent = this.pending ? "Updating the layout…"
-        : this.mode === "harbors" ? (this.selectedPort === null
-          ? "Pick a harbor on the map or from the list."
-          : "Pick a highlighted coastal edge. If the water hex is occupied, the two harbors trade places.")
-        : this.selected ? this.selected.location + " selected. Pick another land hex."
-        : this.mode === "terrain" ? "Pick two land hexes to swap their terrain. Number tokens stay in place."
-        : "Pick two land hexes to swap their number tokens. Terrain stays in place.";
+      let hint;
+      if (this.pending) {
+        hint = "Updating the layout…";
+      } else if (this.mode === "harbors") {
+        hint = this.selectedPort === null ? "Pick a harbor on the map or from the list."
+          : "Pick a highlighted coastal edge. Selecting an occupied edge trades the harbor positions.";
+      } else if (this.mode === "islands") {
+        hint = this.selected ? this.selected.location + " selected. Pick a highlighted sea hex."
+          : "Pick an outer-island tile, then a sea hex. The number token moves with the tile.";
+      } else if (this.selected) {
+        hint = this.selected.location + " selected. Pick another land hex.";
+      } else {
+        hint = this.mode === "terrain" ? "Pick two land hexes to swap their terrain."
+          : "Pick two land hexes to swap their number tokens.";
+      }
+      byId("edit-hint").textContent = hint;
       const feedback = byId("edit-feedback");
       feedback.textContent = this.feedback?.text ?? "";
       feedback.hidden = !this.feedback;

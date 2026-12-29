@@ -42,7 +42,7 @@ function clean(entries) {
         || (value.layout && (value.layout.length !== 1 + 2 * (35 + value.gold)
           || !/^1(?:[bwogsx][2345689abc]){37,39}$/.test(value.layout))))) continue;
     const land = 35 + value.gold;
-    const editPattern = new RegExp("^(?:[tnTN][0-9]{4}|[hH][0-9a-z][0-9]{3}|[rR][0-4]{5}1(?:[bwogsx][2345689abc]){"
+    const editPattern = new RegExp("^(?:[tnmTNM][0-9]{4}|[hH][0-9a-z][0-9]{3}|[cC][0-4]{5}[a-s]{38}|[rR][0-4]{5}1(?:[bwogsx][2345689abc]){"
       + land + "})*$");
     if (value.edits !== undefined && (typeof value.edits !== "string" || value.edits.length > 6000
         || !editPattern.test(value.edits))) continue;

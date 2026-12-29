@@ -122,9 +122,10 @@ class Tile:
 
 @dataclass(frozen=True, slots=True)
 class Harbor:
-    cell: Coord
-    edge: int
+    cell: Coord | None
+    edge: int | None
     kind: str
 
     def to_dict(self) -> dict:
-        return {"x": self.cell[0], "y": self.cell[1], "edge": self.edge, "kind": self.kind}
+        x, y = self.cell if self.cell is not None else (None, None)
+        return {"x": x, "y": y, "edge": self.edge, "kind": self.kind}

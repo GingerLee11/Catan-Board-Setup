@@ -1,0 +1,34 @@
+name: Catan app checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test-container:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Build the production image
+        run: docker build -t catan-board-builder:ci .
+
+      - name: Test the app in the production image
+        run: |
+          docker run --rm --volume "$GITHUB_WORKSPACE/tests:/app/tests:ro" \
+            catan-board-builder:ci python -B -m unittest discover -s tests -v
+
+      - name: Check the production web server
+        run: |
+          container=$(docker run -d -e PORT=10000 -p 127.0.0.1:8000:10000 catan-board-builder:ci)
+          trap 'docker rm -f "$container" > /dev/null' EXIT
+          curl -fsS --retry 10 --retry-connrefused --retry-delay 1 --max-time 5 http://127.0.0.1:8000/healthz
+          curl -fsS --max-time 10 http://127.0.0.1:8000/ -o /dev/null
+          curl -fsS --max-time 15 'http://127.0.0.1:8000/api/boards?players=6&seed=1729&gold=3&v=6' -o /dev/null

@@ -1,17 +1,17 @@
-"""Choose a full board redraw for relative starting resource priorities."""
+"""Apply opening priorities and replay earlier whole-board draws."""
 
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from random import Random
 import re
 
-from .balance import Balance, ResourceAccess, analyze_opening
+from .balance import Balance, Opening, Production, ResourceAccess, analyze_opening
 from .generator import (
     MAX_PRODUCTION_SPREAD, MIN_OPENING_HITS, MIN_OPENING_RESOURCES, Board,
-    draw_tiles, generate_board, validate,
+    _place, draw_tiles, generate_board, tile_warnings, validate,
 )
 from .harbors import harbor_access_cost, suggest_spaced_harbors
-from .scenario import BASICS, FULL_REDRAW_VERSION, MAIN_INVENTORY, MAIN_TOKENS, outer_inventory
+from .scenario import BASICS, FULL_REDRAW_VERSION, MAIN, MAIN_INVENTORY, MAIN_TOKENS, Tile, outer_inventory
 
 _DRAWS = 112
 _NAMES = dict(zip(BASICS, ("Brick", "Lumber", "Ore", "Grain", "Wool")))
@@ -65,20 +65,28 @@ def _varied_pool(baseline: Counter, total: Counter, rng: Random, *, floor: int =
     return pool
 
 
-def _rank(balance: Balance, access: dict[str, ResourceAccess], levels: tuple[int, ...]) -> tuple:
-    lowest = min(levels)
-    preference = sum((level - lowest) * (
+def _favored_access(access: dict[str, ResourceAccess], weights: tuple[int, ...]) -> float:
+    return sum(weight * (
         .75 * access[resource].percent + 25 * min(access[resource].low_pips, 6) / 6
-    ) for resource, level in zip(BASICS, levels))
+    ) for resource, weight in zip(BASICS, weights))
+
+
+def _opening_quality(opening: Opening, production: Production, access: dict[str, ResourceAccess]) -> float:
     weakest = min(sample.percent for sample in access.values())
     shortages = sum(max(0, 50 - sample.percent) for sample in access.values())
-    quality = (balance.opening.score + .016 * weakest - .10 * balance.production.spread
-               - .022 * balance.production.deviation - .15 * shortages)
+    return (opening.score + .016 * weakest - .10 * production.spread
+            - .022 * production.deviation - .15 * shortages)
+
+
+def _legacy_rank(balance: Balance, access: dict[str, ResourceAccess], levels: tuple[int, ...]) -> tuple:
+    lowest = min(levels)
+    preference = _favored_access(access, tuple(level - lowest for level in levels))
+    quality = _opening_quality(balance.opening, balance.production, access)
     return round(quality + .09 * preference, 8), balance.rank
 
 
 def generate_focused_board(players: int, seed: int, gold: int, levels: tuple[int, ...]) -> Board:
-    """Choose the best whole-map draw. No candidate competes with the old map."""
+    """Replay version 6 links recorded by the whole-map rebalance."""
     version = FULL_REDRAW_VERSION
     outer_terrain, outer_tokens = outer_inventory(gold, version)
     terrain_inventory = MAIN_INVENTORY + outer_terrain
@@ -101,7 +109,7 @@ def generate_focused_board(players: int, seed: int, gold: int, levels: tuple[int
         normal = (balance.opening.low_roll_hits >= MIN_OPENING_HITS
                   and balance.opening.low_resources >= MIN_OPENING_RESOURCES
                   and balance.production.spread <= MAX_PRODUCTION_SPREAD)
-        quality = _rank(balance, access, levels)
+        quality = _legacy_rank(balance, access, levels)
         if best_rank is not None and (normal, 0, 0, *quality) <= best_rank:
             continue
         # Harbor work depends on the ranking, but the candidate map stream
@@ -122,15 +130,65 @@ def generate_focused_board(players: int, seed: int, gold: int, levels: tuple[int
     return best
 
 
+def rebalance_main(board: Board, levels: tuple[int, ...], rng: Random) -> tuple[Tile, ...]:
+    """Rearrange the main island for reliable rolls and varied starts."""
+    indices = [i for i, tile in enumerate(board.tiles) if tile.island == 0]
+    start = tuple(board.tiles[i] for i in indices)
+    terrain_pool = Counter(tile.terrain for tile in start)
+    number_pool = Counter(tile.number for tile in start)
+    start_ports = [port for port in board.harbors if port.cell in MAIN]
+    lowest = min(levels)
+    weights = tuple(level - lowest for level in levels)
+    # Use a weighted average so raising several sliders together still
+    # measures their relative importance within an equally reliable opening.
+    priority_strength = .08 * max(weights) / max(1, sum(weights))
+    tiles = list(board.tiles)
+    best = board.tiles
+    best_rank = None
+    for _ in range(_DRAWS):
+        terrain = _place(MAIN, terrain_pool, rng)
+        if terrain is None:
+            # An edited inventory may make the placement rules impossible to
+            # satisfy together. Compare those layouts using the same warnings.
+            terrain = dict(zip(MAIN, rng.sample(list(terrain_pool.elements()), len(MAIN))))
+        gold = frozenset(cell for cell in MAIN if terrain[cell] == "gold")
+        numbers = _place(MAIN, number_pool, rng, numbers=True, no_rare=gold)
+        if numbers is None:
+            numbers = dict(zip(MAIN, rng.sample(list(number_pool.elements()), len(MAIN))))
+        for index, tile in zip(indices, start):
+            tiles[index] = replace(tile, terrain=terrain[tile.cell], number=numbers[tile.cell])
+        candidate = tuple(tiles)
+        if candidate == board.tiles:
+            continue
+        balance, access = analyze_opening(candidate, board.players)
+        opening, production = balance.opening, balance.main_production
+        # Keep placement checks for tiles along the coast too. Warnings
+        # confined to the outer islands are identical for every candidate.
+        warnings = sum(1 for _ in tile_warnings(candidate))
+        matches = sum(port.kind == terrain[port.cell] for port in start_ports)
+        red_ports = sum(numbers[port.cell] in (6, 8) for port in start_ports)
+        normal = opening.low_roll_hits >= MIN_OPENING_HITS and opening.low_resources >= MIN_OPENING_RESOURCES
+        quality = _opening_quality(opening, production, access)
+        preference = priority_strength * _favored_access(access, weights)
+        rank = (-sum(numbers[cell] in (2, 12) for cell in gold), -warnings - matches,
+                normal, opening.low_roll_hits, opening.low_resources,
+                round(quality + preference - .25 * red_ports, 8), -production.spread, -production.deviation)
+        if best_rank is None or rank > best_rank:
+            best, best_rank = candidate, rank
+    return best
+
+
 def comparison_notes(before: FocusComparison | None, after: Balance,
-                     access: dict[str, ResourceAccess], levels: tuple[int, ...]) -> list[str]:
+                     access: dict[str, ResourceAccess], levels: tuple[int, ...], *, main_only: bool = False) -> list[str]:
     notes = []
     roll_percent = round(100 * after.opening.low_roll_hits / 36)
     if before is not None:
         if before.roll_percent - roll_percent >= 3:
             notes.append(f"Lower-end opening roll coverage fell from {before.roll_percent}% to {roll_percent}%.")
-        if after.production.spread - before.production_spread >= 2:
-            notes.append(f"Whole-board production spread widened from {before.production_spread} to {after.production.spread} pips.")
+        spread = after.main_production.spread if main_only else after.production.spread
+        if spread - before.production_spread >= 2:
+            area = "Main island" if main_only else "Whole-board"
+            notes.append(f"{area} production spread widened from {before.production_spread} to {spread} pips.")
     average = sum(levels) / len(levels)
     for index, (resource, level) in enumerate(zip(BASICS, levels)):
         current = access[resource].percent
@@ -142,10 +200,11 @@ def comparison_notes(before: FocusComparison | None, after: Balance,
 
 
 def focus_notes(before: Balance, before_access: dict[str, ResourceAccess], after: Balance,
-                after_access: dict[str, ResourceAccess], levels: tuple[int, ...]) -> list[str]:
-    """Comparison for saved rebalances created by the earlier fixed-map editor."""
+                after_access: dict[str, ResourceAccess], levels: tuple[int, ...], *, main_only: bool = False) -> list[str]:
+    """Compare a rebalance with the layout it started from."""
+    production = before.main_production if main_only else before.production
     comparison = FocusComparison(
-        round(100 * before.opening.low_roll_hits / 36), before.production.spread,
+        round(100 * before.opening.low_roll_hits / 36), production.spread,
         tuple(before_access[resource].percent for resource in BASICS),
     )
-    return comparison_notes(comparison, after, after_access, levels)
+    return comparison_notes(comparison, after, after_access, levels, main_only=main_only)
